@@ -177,9 +177,24 @@ def main():
             continue
         time.sleep(3)
     # keep collecting natural sign calls for whatever life is left
+    detached_at = None
     while time.time() - t0 < DURATION:
         time.sleep(1)
+        if detached_at is None and getattr(sess, 'is_detached', False):
+            detached_at = int(time.time() - t0)
+            print(f'[!] session detached at t={detached_at}s', flush=True)
+            break
     f.close()
+
+    # post-mortem: why did the script die (if it did)?
+    alive = dc('ls /proc/%d/cmdline 2>/dev/null' % pid)
+    print(f'[+] post: app alive={bool(alive)}', flush=True)
+    if not alive:
+        print(dc('logcat -d -t 600 | grep -iE "DEBUG|signal|abort|crash|tombstone|Bad .|tiktok" | tail -60',
+                 cap=90), flush=True)
+        print('--- tombstones ---', flush=True)
+        print(dc('ls -la /data/tombstones/ 2>/dev/null | tail -5'), flush=True)
+        print(dc('tail -30 /data/tombstones/tombstone_00 2>/dev/null | head -30'), flush=True)
     print('[+] done ->', OUT, flush=True)
 
 if __name__ == '__main__':
