@@ -116,7 +116,7 @@ python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
 adbc push /tmp/frida-server /data/local/tmp/frida-server
 adbc shell "chmod 755 /data/local/tmp/frida-server"
-adbc shell "pkill -f frida-server;   setsid nohup /data/local/tmp/frida-server >/data/local/tmp/fs.log 2>&1 < /dev/null &"
+adbc shell "pkill -x frida-server;   setsid nohup /data/local/tmp/frida-server >/data/local/tmp/fs.log 2>&1 < /dev/null &"
 sleep 3
 adbc shell "ps -A | grep frida || cat /data/local/tmp/fs.log"
 adbc forward tcp:27042 tcp:27042 || true
