@@ -22,7 +22,7 @@ echo "== [5/7] start redroid =="
 docker rm -f "$CONTAINER" 2>/dev/null || true
 rm -rf "$DATA"; mkdir -p "$DATA"   # fresh boot — stale /data kept the failed state
 docker run -d --name "$CONTAINER" --privileged \
-  -v "$DATA":/data -p 5555:5555 -p 27042:27042 \
+  -v "$DATA":/data -p 5555:5555 -p 27042:27042 -p 27043:27043 \
   "$NDK_IMG" \
   ro.product.cpu.abilist=x86_64,arm64-v8a,x86,armeabi-v7a,armeabi \
   ro.product.cpu.abilist64=x86_64,arm64-v8a \
@@ -91,18 +91,23 @@ sleep 150
 dc "pidof $PKG"
 
 echo "== [7/7] frida =="
-if [ ! -f /tmp/frida-server ]; then
-  curl -fL --retry 3 --connect-timeout 20 --max-time 240 -o /tmp/fs.xz \
-    "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-x86_64.xz"
-  unxz -f /tmp/fs.xz && mv /tmp/fs /tmp/frida-server && chmod +x /tmp/frida-server
-fi
+for ARCH in x86_64 x86; do
+  if [ ! -f /tmp/frida-server-$ARCH ]; then
+    curl -fL --retry 3 --connect-timeout 20 --max-time 240 -o /tmp/fs-$ARCH.xz \
+      "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-${ARCH}.xz"
+    unxz -f /tmp/fs-$ARCH.xz && mv /tmp/fs-$ARCH /tmp/frida-server-$ARCH && chmod +x /tmp/frida-server-$ARCH
+  fi
+  docker cp /tmp/frida-server-$ARCH "$CONTAINER":/data/local/tmp/frida-server-$ARCH
+done
 timeout 240 python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
-docker cp /tmp/frida-server "$CONTAINER":/data/local/tmp/frida-server
-dc chmod 755 /data/local/tmp/frida-server
-dc "pkill -x frida-server; setsid nohup /data/local/tmp/frida-server -l 0.0.0.0 >/data/local/tmp/fs.log 2>&1 < /dev/null &"
+dc "chmod 755 /data/local/tmp/frida-server-*"
+# x86 server on 27042 (32-bit app injection), x86_64 on 27043 (system/webview procs)
+dc "pkill -x frida-server-x86; pkill -x frida-server-x86_64"
+dc "setsid nohup /data/local/tmp/frida-server-x86 -l 0.0.0.0:27042 >/data/local/tmp/fs86.log 2>&1 < /dev/null &"
+dc "setsid nohup /data/local/tmp/frida-server-x86_64 -l 0.0.0.0:27043 >/data/local/tmp/fs64.log 2>&1 < /dev/null &"
 sleep 3
 dc "ps -A | grep frida"
-dc "cat /data/local/tmp/fs.log"
+dc "cat /data/local/tmp/fs86.log /data/local/tmp/fs64.log"
 
 echo "== done =="

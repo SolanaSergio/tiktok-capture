@@ -64,22 +64,38 @@ def main():
              cap=90), flush=True)
 
     mgr = frida.get_device_manager()
-    dev = mgr.add_remote_device('127.0.0.1:27042')
+    devs = []
+    for port in ('127.0.0.1:27042', '127.0.0.1:27043'):  # x86 then x86_64 server
+        try:
+            devs.append(mgr.add_remote_device(port))
+        except Exception as e:
+            print(f'   remote device {port} unavailable: {e}', flush=True)
     time.sleep(10)  # let ART settle — attaching during translated dexopt kills the agent
     sess = None
     for attempt in range(15):
-        try:
-            sess = dev.attach(pid)
+        for dev in devs:
+            try:
+                sess = dev.attach(pid)
+                break
+            except (frida.ProcessNotFoundError, frida.ProcessNotRespondingError) as e:
+                pass
+        if sess:
             break
-        except (frida.ProcessNotFoundError, frida.ProcessNotRespondingError) as e:
-            print(f'   attach attempt {attempt}: {type(e).__name__}', flush=True)
+        if attempt < 3:
+            print(f'   attach attempt {attempt} failed', flush=True)
             newpid = wait_pid(PKG, timeout=10)
             if newpid and newpid != pid:
                 print(f'[+] process restarted as pid {newpid}', flush=True)
                 pid = newpid
             time.sleep(4)
     if sess is None:
-        print('[!] attach failed — process keeps dying; logcat:', flush=True)
+        print('[!] attach failed — what frida sees:', flush=True)
+        try:
+            for p in dev.enumerate_processes():
+                print(f'   proc {p.pid} {p.name}', flush=True)
+        except Exception as e:
+            print('   enumerate failed:', e, flush=True)
+        print('[!] logcat:', flush=True)
         print(dc('logcat -d -t 500 | grep -iE "tiktok|aweme|metasec|libc|SIG|abort|crash|DEBUG" | tail -60',
                  cap=90), flush=True)
         sys.exit(1)
