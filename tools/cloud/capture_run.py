@@ -121,18 +121,30 @@ def main():
     t0 = time.time()
     while time.time() - t0 < DURATION:
         time.sleep(1)
-    # on-demand oracle probe
-    try:
-        res = script.exports.sign(
-            'https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
-            '?device_platform=android&_rticket=1797099999000&aid=473824',
-            '["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
-            'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
-        line = json.dumps({'ev': 'oracle', 'res': res})
-        print(line[:2000], flush=True)
-        f.write(line + '\n')
-    except Exception as e:
-        print('[!] oracle probe failed:', e, flush=True)
+    # on-demand oracle probes — controlled matrix:
+    #  A1/A2 same input 3s apart -> isolates time-dependent bytes
+    #  B1 different query        -> isolates URL contribution
+    #  C1 different endpoint     -> path contribution
+    ua = ('["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
+          'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
+    base = ('https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
+            '?device_platform=android&aid=473824')
+    probes = [
+        ('A1', base + '&_rticket=1797099999000', ua),
+        ('A2', base + '&_rticket=1797099999000', ua),
+        ('B1', base + '&_rticket=1797099999000&probe_extra=1', ua),
+        ('C1', 'https://api16-normal-c-useast2a.tiktokv.com/aweme/v2/feed/'
+               '?aid=473824&_rticket=1797099999000', ua),
+    ]
+    for tag, u, h in probes:
+        try:
+            res = script.exports.sign(u, h)
+            line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
+        except Exception as e:
+            print(f'[!] oracle {tag} failed:', e, flush=True)
+        time.sleep(3)
     f.close()
     print('[+] done ->', OUT, flush=True)
 

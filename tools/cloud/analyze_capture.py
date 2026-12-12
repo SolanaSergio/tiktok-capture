@@ -38,13 +38,54 @@ def stub_md5(arg4):
                 return arg4['arr'][i+1]
     return None
 
-def scalar_candidates(ts_ms):
+def scalar_candidates(ts_ms, handle=None, khronos=None, rticket=None):
     ts = ts_ms // 1000
-    return {
+    c = {
         'ts_s': ts, 'ts_ms': ts_ms, 'ts_ms_hi': ts_ms >> 32,
         'ts_ms_lo': ts_ms & 0xffffffff, '0': 0,
         'ts_s-1': ts-1, 'ts_s+1': ts+1,
     }
+    if handle is not None:
+        c['handle_s'] = handle
+        c['handle_u'] = handle & 0xffffffff
+    if khronos is not None:
+        c['khronos'] = khronos
+    if rticket is not None:
+        c['rticket'] = rticket
+        c['rticket_s'] = rticket // 1000
+        c['rticket_lo'] = rticket & 0xffffffff
+        c['rticket_hi'] = rticket >> 32
+    return c
+
+def gorgon_windows(ghex):
+    """Yield (label, bytes) candidate cipher windows of the 26B wire
+    format 0404|chk2|0000|16B cipher|4B tail plus whole-blob fallbacks."""
+    try:
+        b = bytes.fromhex(ghex)
+    except ValueError:
+        return []
+    out = [('whole', b)]
+    if len(b) == 26:
+        out.append(('cipher16', b[7:23]))
+        for off in range(5):
+            out.append((f'w{off}', b[7+off:7+off+12]))
+    elif len(b) >= 12:
+        for off in range(len(b) - 11):
+            out.append((f'w{off}', b[off:off+12]))
+    return out
+
+def arg_int(a):
+    if isinstance(a, (int, float)):
+        return int(a)
+    try:
+        return int(a)
+    except (TypeError, ValueError):
+        return None
+
+def rticket_of(url):
+    import re
+    m = re.search(r'_rticket=(\d+)', str(url))
+    return int(m.group(1)) if m else None
 
 def main(path='capture.jsonl'):
     rows = [json.loads(l) for l in open(path)]
@@ -53,34 +94,30 @@ def main(path='capture.jsonl'):
     print(f'{len(signs)} sign calls captured')
     for i, s in enumerate(signs):
         url = s['args'][3] if len(s['args']) > 3 else ''
-        # query component: everything after '?'
         query = url.split('?', 1)[1] if '?' in str(url) else str(url)
+        handle = arg_int(s['args'][2]) if len(s['args']) > 2 else None
         hdrs = pairs(s.get('ret'))
         stub = stub_md5(s['args'][4] if len(s['args']) > 4 else None)
         body = bytes.fromhex(stub) if stub and all(
             c in '0123456789abcdefABCDEF' for c in stub) else (stub or '').encode()
         gorg = hdrs.get('x-gorgon', '')
-        print(f'\n--- call {i} ts={s["ts"]} url={str(url)[:80]}')
+        khr = arg_int(hdrs.get('x-khronos'))
+        print(f'\n--- call {i} ts={s["ts"]} handle={handle} url={str(url)[:80]}')
         print('    hdrs:', {k: v[:60] for k, v in hdrs.items()})
         print('    stub:', stub)
         if not gorg:
             continue
-        # hypothesis search
         hits = []
-        cand = scalar_candidates(int(s['ts']))
-        for (na, sa), (nb, sb), ver in itertools.product(
-                cand.items(), cand.items(), [1, 2, 3, 4, 5, 7, 8]):
+        cand = scalar_candidates(int(s['ts']), handle, khr, rticket_of(url))
+        windows = gorgon_windows(gorg)
+        for (na, sa), (nb, sb), ver, (wl, wb) in itertools.product(
+                cand.items(), cand.items(), [1, 2, 3, 4, 5, 7, 8], windows):
             out = xg12(query.encode(), body or b'', sa, sb, version=ver)
-            if out.hex() in gorg.lower():
-                hits.append((na, nb, ver))
+            if out == wb:
+                hits.append((na, nb, ver, wl))
         print('    MATCHES:', hits if hits else 'none')
-        # also dump raw candidates for eyeballing
-        if not hits:
-            for ver in (5, 8):
-                for na, sa in list(cand.items())[:3]:
-                    o = xg12(query.encode(), body or b'',
-                             sa, cand['ts_s'], version=ver)
-                    print(f'    try v{ver} a={na} b=ts_s -> {o.hex()}')
+        # controlled diff vs other calls: which wire bytes move?
+        print('    wire:', gorg)
 
 if __name__ == '__main__':
     main(*sys.argv[1:])
