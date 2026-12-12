@@ -63,6 +63,16 @@ else
   echo "   $NDK_IMG already exists"
 fi
 
+adbc() {  # adb with reconnect
+  for _ in 1 2 3; do
+    adb -s 127.0.0.1:5555 "$@" && return 0
+    adb connect 127.0.0.1:5555 >/dev/null 2>&1
+    adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || adb reconnect 127.0.0.1:5555 2>/dev/null
+    sleep 5
+  done
+  adb -s 127.0.0.1:5555 "$@"
+}
+
 echo "== [5/7] start redroid =="
 docker rm -f "$CONTAINER" 2>/dev/null || true
 mkdir -p "$DATA"
@@ -76,22 +86,22 @@ docker run -d --name "$CONTAINER" --privileged \
 sleep 15
 adb connect 127.0.0.1:5555 || true
 for i in $(seq 1 40); do
-  adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | grep -q 1 && break
+  adbc shell getprop sys.boot_completed 2>/dev/null | grep -q 1 && break
   sleep 5
 done
-adb -s 127.0.0.1:5555 root 2>/dev/null || true
-echo "   abilist: $(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
-echo "   booted:  $(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+adbc root 2>/dev/null || true
+echo "   abilist: $(adbc shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
+echo "   booted:  $(adbc shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
 
 echo "== [6/7] install TikTok =="
 if [ -d apk ]; then
-  adb -s 127.0.0.1:5555 install-multiple -r \
+  adbc install-multiple -r \
     apk/TikTok_Pro-48.1.4.apk \
     apk/splits/config.armeabi_v7a.apk \
     apk/splits/df_a_dex.apk \
     apk/splits/df_location.config.armeabi_v7a.apk \
     apk/splits/df_pns_biz.config.armeabi_v7a.apk || true
-  adb -s 127.0.0.1:5555 shell pm list packages | grep -i tiktok || true
+  adbc shell pm list packages | grep -i tiktok || true
 else
   echo "   no ./apk dir"
 fi
@@ -104,11 +114,13 @@ if [ ! -f /tmp/frida-server ]; then
 fi
 python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
-adb -s 127.0.0.1:5555 push /tmp/frida-server /data/local/tmp/frida-server
-adb -s 127.0.0.1:5555 shell "chmod 755 /data/local/tmp/frida-server"
-adb -s 127.0.0.1:5555 shell "pkill -f frida-server;   setsid nohup /data/local/tmp/frida-server >/data/local/tmp/fs.log 2>&1 < /dev/null &"
+adbc push /tmp/frida-server /data/local/tmp/frida-server
+adbc shell "chmod 755 /data/local/tmp/frida-server"
+adbc shell "pkill -f frida-server;   setsid nohup /data/local/tmp/frida-server >/data/local/tmp/fs.log 2>&1 < /dev/null &"
 sleep 3
-adb -s 127.0.0.1:5555 shell "ps -A | grep frida || cat /data/local/tmp/fs.log"
-adb -s 127.0.0.1:5555 forward tcp:27042 tcp:27042 || true
+adbc shell "ps -A | grep frida || cat /data/local/tmp/fs.log"
+adbc forward tcp:27042 tcp:27042 || true
 
+echo "== container tail =="
+docker logs --tail 20 "$CONTAINER" 2>&1 || true
 echo "== done =="
