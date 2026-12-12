@@ -125,9 +125,13 @@ def main():
     script = sess.create_script(open('capture_signs.js').read())
     f = open(OUT, 'a', buffering=1)
 
+    oracle_ready = [False]
     def on_msg(m, d):
         if m['type'] == 'send':
-            line = json.dumps(m['payload'])
+            p = m['payload']
+            if isinstance(p, dict) and p.get('msg') == 'oracle ready':
+                oracle_ready[0] = True
+            line = json.dumps(p)
             print(line[:300], flush=True)
             f.write(line + '\n')
         elif m['type'] == 'error':
@@ -142,10 +146,11 @@ def main():
     print(f'[+] capturing for {DURATION}s', flush=True)
 
     # on-demand oracle probes — controlled matrix:
-    #  A1/A2 same input 3s apart -> isolates time-dependent bytes
-    #  B1 different query        -> isolates URL contribution
-    #  C1 different endpoint     -> path contribution
-    # run early — the app self-aborts ~40s in; retry while metasec warms up
+    #  A1/A2 same input ~0.5s apart -> isolates time-dependent bytes
+    #  B1 different query           -> isolates URL contribution
+    #  C1 different endpoint        -> path contribution
+    # the app dies ~1-2s after resume (lyncard SEGV) — fire the instant the
+    # rpc export registers, tight 300ms retries
     ua = ('["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
           'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
     base = ('https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
@@ -158,24 +163,31 @@ def main():
                '?aid=473824&_rticket=1797099999000', ua),
     ]
     t0 = time.time()
+    w0 = time.time()
+    while not oracle_ready[0] and time.time() - w0 < 10:
+        if getattr(sess, 'is_detached', False):
+            break
+        time.sleep(0.05)
     pending = list(probes)
-    while pending and time.time() - t0 < 150:
+    while pending and time.time() - t0 < 120:
+        if getattr(sess, 'is_detached', False):
+            print('[!] detached during probes', flush=True)
+            break
         tag, u, h = pending[0]
         try:
             res = script.exports.sign(u, h)
         except Exception as e:
-            print(f'[!] oracle {tag} rpc err: {str(e)[:80]} — retry in 5s',
-                  flush=True)
-            time.sleep(5)
+            print(f'[!] oracle {tag} rpc err: {str(e)[:80]}', flush=True)
+            time.sleep(0.3)
             continue
         line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
         print(line[:2000], flush=True)
         f.write(line + '\n')
         pending.pop(0)
         if isinstance(res, dict) and res.get('error'):
-            time.sleep(5)  # metasec still warming — retry same probe
+            time.sleep(0.4)  # metasec still warming — retry same probe
             continue
-        time.sleep(3)
+        time.sleep(0.5)
     # keep collecting natural sign calls for whatever life is left
     detached_at = None
     while time.time() - t0 < DURATION:

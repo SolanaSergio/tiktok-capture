@@ -51,9 +51,9 @@ OFF = 0xe4550
 want = bytes.fromhex('5589e5535683e4f08b4d08e800000000')
 if d[OFF:OFF+len(want)] != want:
     sys.exit(f'!! DoBadTrampoline prologue mismatch at {hex(OFF)} — skip patch')
-d[OFF:OFF+3] = bytes.fromhex('31c0c3')  # xor eax,eax; ret
+d[OFF:OFF+6] = bytes.fromhex('b800a02800c3')  # mov eax,0x28a000; ret
 open(f, 'wb').write(d)
-print(f'   patched DoBadTrampoline @ {hex(OFF)} -> ret 0')
+print(f'   patched DoBadTrampoline @ {hex(OFF)} -> ret dummy .bss ptr')
 PY
 
   docker create --name ndktmp "$REDROID_IMG"
