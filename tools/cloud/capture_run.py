@@ -50,14 +50,31 @@ def resolve_launcher(pkg):
     lines = [l.strip() for l in out.splitlines() if '/' in l]
     return lines[-1] if lines else None
 
+def launch_headless():
+    """Boot the app WITHOUT a UI — broadcast a self-delivered intent so
+    Application.onCreate (metasec init) runs but no Activity/Lynx renders."""
+    for intent in (
+        f'-a android.intent.action.MY_PACKAGE_REPLACED -p {PKG}',
+        f'-a android.intent.action.BOOT_COMPLETED -p {PKG}',
+    ):
+        dc(f'am broadcast {intent}')
+        time.sleep(3)
+        if wait_pid(PKG, timeout=8):
+            return True
+    return False
+
 def main():
     dc(f'am force-stop {PKG}')
     comp = resolve_launcher(PKG)
     print(f'[+] launcher component: {comp}', flush=True)
-    if comp:
-        dc(f'am start -n {comp}')
+    headless = launch_headless()
+    if headless:
+        print('[+] headless boot succeeded (no UI)', flush=True)
     else:
-        dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
+        if comp:
+            dc(f'am start -n {comp}')
+        else:
+            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
     print('[+] app launched, waiting for process...', flush=True)
     pid = wait_pid(PKG)
     if not pid:
@@ -72,28 +89,24 @@ def main():
         except Exception as e:
             print(f'   remote device {port} unavailable: {e}', flush=True)
 
-    # the app self-aborts ~40s in via libndk DoBadTrampoline (ubidi/ICU) —
-    # prefer spawn() so the agent is injected before app code runs
+    # headless boot already ran the app without UI — just attach.
+    # otherwise prefer spawn() so the agent is in before app code runs.
     sess = None
     spawned_dev = None
-    dc(f'am force-stop {PKG}')
-    for dev in devs:
-        try:
-            pid = dev.spawn([PKG])
-            sess = dev.attach(pid)
-            spawned_dev = dev
-            print(f'[+] spawned pid {pid} via {dev} — agent in before launch',
-                  flush=True)
-            break
-        except Exception as e:
-            print(f'   spawn failed: {type(e).__name__}: {str(e)[:80]}',
-                  flush=True)
+    if not headless:
+        dc(f'am force-stop {PKG}')
+        for dev in devs:
+            try:
+                pid = dev.spawn([PKG])
+                sess = dev.attach(pid)
+                spawned_dev = dev
+                print(f'[+] spawned pid {pid} via {dev} — agent in before launch',
+                      flush=True)
+                break
+            except Exception as e:
+                print(f'   spawn failed: {type(e).__name__}: {str(e)[:80]}',
+                      flush=True)
     if sess is None:
-        # fallback: plain launch + race the abort clock
-        if comp:
-            dc(f'am start -n {comp}')
-        else:
-            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
         for attempt in range(12):
             pid = wait_pid(PKG, timeout=20)
             if not pid:
@@ -205,8 +218,11 @@ def main():
         print(dc('logcat -d -t 600 | grep -iE "DEBUG|signal|abort|crash|tombstone|Bad .|tiktok" | tail -60',
                  cap=90), flush=True)
         print('--- tombstones ---', flush=True)
-        print(dc('ls -la /data/tombstones/ 2>/dev/null | tail -5'), flush=True)
-        print(dc('tail -30 /data/tombstones/tombstone_00 2>/dev/null | head -30'), flush=True)
+        print(dc('ls -t /data/tombstones/ 2>/dev/null | head -3'), flush=True)
+        newest = dc('ls -t /data/tombstones/ 2>/dev/null | head -1').split()
+        if newest:
+            print(dc(f'cat /data/tombstones/{newest[0]} | head -80', cap=90),
+                  flush=True)
     print('[+] done ->', OUT, flush=True)
 
 if __name__ == '__main__':
