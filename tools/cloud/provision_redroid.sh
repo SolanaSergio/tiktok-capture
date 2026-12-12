@@ -106,7 +106,9 @@ python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
 adb -s 127.0.0.1:5555 push /tmp/frida-server /data/local/tmp/frida-server
 adb -s 127.0.0.1:5555 shell "chmod 755 /data/local/tmp/frida-server"
-adb -s 127.0.0.1:5555 shell "pkill -f frida-server; nohup /data/local/tmp/frida-server >/dev/null 2>&1 &" || true
+adb -s 127.0.0.1:5555 shell "pkill -f frida-server;   setsid nohup /data/local/tmp/frida-server >/data/local/tmp/fs.log 2>&1 < /dev/null &"
+sleep 3
+adb -s 127.0.0.1:5555 shell "ps -A | grep frida || cat /data/local/tmp/fs.log"
 adb -s 127.0.0.1:5555 forward tcp:27042 tcp:27042 || true
 
 echo "== done =="
