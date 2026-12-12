@@ -1,0 +1,50 @@
+name: tiktok-sign-capture
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'capture seconds'
+        default: '480'
+        required: false
+      tmate:
+        description: 'open interactive SSH session for debugging'
+        default: false
+        type: boolean
+        required: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch APK bundle from release
+        run: |
+          mkdir -p tools/cloud/apk/splits
+          curl -fL -o /tmp/apk.tar \
+            "https://github.com/${{ github.repository }}/releases/download/apk/apk.tar"
+          tar xf /tmp/apk.tar -C tools/cloud/apk --strip-components=1
+          ls -la tools/cloud/apk tools/cloud/apk/splits
+
+      - name: provision redroid + frida
+        run: bash tools/cloud/provision_redroid.sh
+
+      - name: capture signing calls
+        run: |
+          cd tools/cloud
+          rm -f capture.jsonl
+          python3 capture_run.py "${{ github.event.inputs.duration }}" || true
+          wc -l capture.jsonl || true
+
+      - name: upload capture artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-jsonl
+          path: tools/cloud/capture.jsonl
+          if-no-files-found: warn
+
+      - name: interactive debug session
+        if: github.event.inputs.tmate == 'true'
+        uses: mxschmitt/action-tmate@v3
+        timeout-minutes: 30

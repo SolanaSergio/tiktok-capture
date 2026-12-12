@@ -1,0 +1,112 @@
+#!/bin/bash
+# provision_redroid.sh — runs ON the target machine (Ubuntu 22.04 x86_64,
+# bare VM or GitHub Actions runner). Uses sudo only where needed.
+# Idempotent. Expects an `apk/` dir beside this script with:
+#   apk/TikTok_Pro-48.1.4.apk and apk/splits/*.apk
+set -euo pipefail
+cd "$(dirname "$0")"
+
+REDROID_IMG=redroid/redroid:11.0.0-latest
+NDK_IMG=redroid-ndk:11.0.0
+CONTAINER=redroid
+FRIDA_VER=16.5.6
+DATA=${PWD}/rddata
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+
+echo "== [1/7] packages =="
+command -v docker >/dev/null || { $SUDO apt-get update -qq && $SUDO apt-get install -y -qq docker.io; }
+command -v adb    >/dev/null || { $SUDO apt-get update -qq && $SUDO apt-get install -y -qq adb; }
+command -v unzip  >/dev/null || $SUDO apt-get install -y -qq unzip
+command -v curl   >/dev/null || $SUDO apt-get install -y -qq curl
+
+echo "== [2/7] binder kernel modules =="
+if ! lsmod | grep -q binder_linux; then
+  $SUDO apt-get install -y -qq linux-modules-extra-$(uname -r) || true
+  $SUDO modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
+  $SUDO modprobe ashmem_linux || true
+fi
+$SUDO mkdir -p /dev/binderfs
+$SUDO mount -t binder binder /dev/binderfs 2>/dev/null || true
+ls /dev/binder* /dev/binderfs/ 2>/dev/null || echo "!! binder device missing"
+
+echo "== [3/7] redroid image =="
+docker pull "$REDROID_IMG" || $SUDO docker pull "$REDROID_IMG"
+
+echo "== [4/7] ARM translation (libndk) =="
+if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
+  rm -rf /tmp/ndk && mkdir -p /tmp/ndk
+  curl -fL -o /tmp/ndk/ndk.zip \
+    "https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/refs/heads/main.zip"
+  unzip -q /tmp/ndk/ndk.zip -d /tmp/ndk/x
+  SRC=$(find /tmp/ndk/x -maxdepth 1 -type d -name '*ndk_translation*' | head -1)/prebuilt
+
+  docker create --name ndktmp "$REDROID_IMG"
+  cp -r "$SRC/system" /tmp/ndk/sysroot 2>/dev/null || { mkdir -p /tmp/ndk/sysroot && cp -r "$SRC" /tmp/ndk/sysroot/; }
+  docker cp /tmp/ndk/sysroot/. ndktmp:/system/
+
+  TMPBP=$(mktemp)
+  docker cp ndktmp:/system/build.prop "$TMPBP"
+  grep -q libndk_translation "$TMPBP" || cat >> "$TMPBP" <<'PROP'
+ro.product.cpu.abilist=x86_64,x86,armeabi-v7a,armeabi
+ro.product.cpu.abilist32=x86,armeabi-v7a,armeabi
+ro.product.cpu.abilist64=x86_64
+ro.dalvik.vm.isa.arm=x86
+ro.enable.native.bridge.exec=1
+ro.dalvik.vm.native.bridge=libndk_translation.so
+ro.ndk_translation.version=0.2.3
+PROP
+  docker cp "$TMPBP" ndktmp:/system/build.prop
+  docker commit ndktmp "$NDK_IMG" >/dev/null
+  docker rm ndktmp >/dev/null
+  echo "   derived image $NDK_IMG built"
+else
+  echo "   $NDK_IMG already exists"
+fi
+
+echo "== [5/7] start redroid =="
+docker rm -f "$CONTAINER" 2>/dev/null || true
+mkdir -p "$DATA"
+docker run -d --name "$CONTAINER" --privileged \
+  -v "$DATA":/data -p 5555:5555 \
+  "$NDK_IMG" \
+  androidboot.redroid_width=720 \
+  androidboot.redroid_height=1280 \
+  androidboot.redroid_dpi=320 \
+  androidboot.redroid_gpu_mode=guest
+sleep 15
+adb connect 127.0.0.1:5555 || true
+for i in $(seq 1 40); do
+  adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | grep -q 1 && break
+  sleep 5
+done
+adb -s 127.0.0.1:5555 root 2>/dev/null || true
+echo "   abilist: $(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
+echo "   booted:  $(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+
+echo "== [6/7] install TikTok =="
+if [ -d apk ]; then
+  adb -s 127.0.0.1:5555 install-multiple -r \
+    apk/TikTok_Pro-48.1.4.apk \
+    apk/splits/config.armeabi_v7a.apk \
+    apk/splits/df_a_dex.apk \
+    apk/splits/df_location.config.armeabi_v7a.apk \
+    apk/splits/df_pns_biz.config.armeabi_v7a.apk || true
+  adb -s 127.0.0.1:5555 shell pm list packages | grep -i tiktok || true
+else
+  echo "   no ./apk dir"
+fi
+
+echo "== [7/7] frida =="
+if [ ! -f /tmp/frida-server ]; then
+  curl -fL -o /tmp/fs.xz \
+    "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-x86_64.xz"
+  unxz -f /tmp/fs.xz && mv /tmp/fs /tmp/frida-server && chmod +x /tmp/frida-server
+fi
+python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
+  python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
+adb -s 127.0.0.1:5555 push /tmp/frida-server /data/local/tmp/frida-server
+adb -s 127.0.0.1:5555 shell "chmod 755 /data/local/tmp/frida-server"
+adb -s 127.0.0.1:5555 shell "pkill -f frida-server; nohup /data/local/tmp/frida-server >/dev/null 2>&1 &" || true
+adb -s 127.0.0.1:5555 forward tcp:27042 tcp:27042 || true
+
+echo "== done =="
