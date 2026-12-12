@@ -81,4 +81,30 @@ Java.perform(function () {
   } catch (e) {
     send({ ev: 'hook', msg: 'MS.b not loadable: ' + e });
   }
+
+  // ---- signing oracle: mint handle + call k.a(0x3000001) on demand ----
+  var lastHandle = null;
+  rpc.exports.sign = function (url, hdrsJson) {
+    var result = null, err = null;
+    Java.perform(function () {
+      try {
+        var kk = Java.use('ms.bd.o.k');
+        var J = Java.use('java.lang.Long');
+        if (lastHandle === null) {
+          var h = kk.a(0x4000002, 0, J.$new(0), '473824', null);
+          lastHandle = h;
+        }
+        var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
+        var ret = kk.a(0x3000001, 0, lastHandle, url, hdrArr);
+        var RA = Java.use('java.lang.reflect.Array');
+        var n = RA.getLength(ret), out = [];
+        for (var i = 0; i < n; i++) out.push(String(RA.get(ret, i)));
+        result = { handle: String(lastHandle), headers: out };
+      } catch (e) { err = String(e); }
+    });
+    if (err) return { error: err };
+    return result;
+  };
+  // probe: dump the current minted handle value seen in traffic
+  send({ ev: 'hook', msg: 'oracle ready' });
 });

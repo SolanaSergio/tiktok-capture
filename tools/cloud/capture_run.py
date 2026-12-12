@@ -98,6 +98,18 @@ def main():
     t0 = time.time()
     while time.time() - t0 < DURATION:
         time.sleep(1)
+    # on-demand oracle probe
+    try:
+        res = script.exports.sign(
+            'https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
+            '?device_platform=android&_rticket=1797099999000&aid=473824',
+            '["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
+            'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
+        line = json.dumps({'ev': 'oracle', 'res': res})
+        print(line[:2000], flush=True)
+        f.write(line + '\n')
+    except Exception as e:
+        print('[!] oracle probe failed:', e, flush=True)
     f.close()
     print('[+] done ->', OUT, flush=True)
 
