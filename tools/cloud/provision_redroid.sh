@@ -67,14 +67,14 @@ else
   echo "   $NDK_IMG already exists"
 fi
 
-adbc() {  # adb with reconnect
+adbc() {  # adb with reconnect (bounded — wait-for-device can hang forever)
   for _ in 1 2 3; do
-    adb -s 127.0.0.1:5555 "$@" && return 0
+    timeout 60 adb -s 127.0.0.1:5555 "$@" && return 0
     adb connect 127.0.0.1:5555 >/dev/null 2>&1
-    adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || adb reconnect 127.0.0.1:5555 2>/dev/null
+    timeout 60 adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || adb reconnect 127.0.0.1:5555 2>/dev/null
     sleep 5
   done
-  adb -s 127.0.0.1:5555 "$@"
+  timeout 60 adb -s 127.0.0.1:5555 "$@"
 }
 
 echo "== [5/7] start redroid =="
@@ -99,7 +99,7 @@ echo "   booted:  $(adbc shell getprop sys.boot_completed 2>/dev/null | tr -d '\
 
 echo "== [6/7] install TikTok =="
 if [ -d apk ]; then
-  adbc install-multiple -r \
+  timeout 300 adbc install-multiple -r \
     apk/TikTok_Pro-48.1.4.apk \
     apk/splits/config.armeabi_v7a.apk \
     apk/splits/df_a_dex.apk \
