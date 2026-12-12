@@ -74,6 +74,12 @@ function doHook() {
       }
       var t0 = Date.now();
       var ret = ov.apply(this, arguments);
+      // cache the live sign-handle from natural traffic:
+      // 0x3000001 sign call: arg2 = handle; 0x4000002 mint: ret = handle
+      if (arguments[0] === 50331649) lastHandle = arguments[2];
+      if (arguments[0] === 67108866 && ret !== null) {
+        lastHandle = (ret.longValue) ? ret.longValue() : ret;
+      }
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -112,8 +118,8 @@ function doHook() {
         var kk = Java.use('ms.bd.o.k');
         var J = Java.use('java.lang.Long');
         if (lastHandle === null) {
-          var h = kk.a(0x4000002, 0, J.$new(0), '473824', null);
-          lastHandle = h;
+          var m = kk.a(0x4000002, 0, J.$new(0), '473824', null);
+          lastHandle = (m && m.longValue) ? m.longValue() : m;
         }
         var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
         var ret = kk.a(0x3000001, 0, lastHandle, url, hdrArr);
@@ -126,7 +132,19 @@ function doHook() {
     if (err) return { error: err };
     return result;
   };
-  // probe: dump the current minted handle value seen in traffic
+  // pre-mint a handle ~400ms in (native lib initialized by then) so
+  // oracle calls don't burn their ~1.5s window on the mint
+  setTimeout(function () {
+    Java.perform(function () {
+      try {
+        var J = Java.use('java.lang.Long');
+        var kk = Java.use('ms.bd.o.k');
+        var m = kk.a(0x4000002, 0, J.$new(0), '473824', null);
+        lastHandle = (m && m.longValue) ? m.longValue() : m;
+        send({ ev: 'hook', msg: 'pre-minted handle ' + lastHandle });
+      } catch (e) { send({ ev: 'hook', msg: 'pre-mint failed: ' + e }); }
+    });
+  }, 400);
   send({ ev: 'hook', msg: 'oracle ready' });
   });
 }
