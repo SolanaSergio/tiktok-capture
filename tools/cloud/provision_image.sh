@@ -49,7 +49,7 @@ f = sys.argv[1]
 d = bytearray(open(f, 'rb').read())
 OFF = 0xe4550
 want = bytes.fromhex('5589e5535683e4f08b4d08e800000000')
-if d[OFF:OFF+15] != want:
+if d[OFF:OFF+len(want)] != want:
     sys.exit(f'!! DoBadTrampoline prologue mismatch at {hex(OFF)} — skip patch')
 d[OFF:OFF+3] = bytes.fromhex('31c0c3')  # xor eax,eax; ret
 open(f, 'wb').write(d)
