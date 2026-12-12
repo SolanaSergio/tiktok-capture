@@ -62,19 +62,29 @@ fi
 echo "== [6/7] install TikTok =="
 if [ -d apk ]; then
   docker cp apk "$CONTAINER":/tmp/apk 2>/dev/null || true
-  DC_TIMEOUT=300 dc pm install-multiple -r \
-    /tmp/apk/TikTok_Pro-48.1.4.apk \
-    /tmp/apk/splits/config.armeabi_v7a.apk \
-    /tmp/apk/splits/df_a_dex.apk \
-    /tmp/apk/splits/df_location.config.armeabi_v7a.apk \
-    /tmp/apk/splits/df_pns_biz.config.armeabi_v7a.apk
-  dc pm list packages | grep -i tiktok || true
+  PM=pm
+  SID=$(dc "pm install-create" | tr -d '\r' | grep -oE '[0-9]+')
+  [ -z "$SID" ] && { PM="cmd package"; SID=$(dc "cmd package install-create" | tr -d '\r' | grep -oE '[0-9]+'); }
+  echo "   session: $SID (via $PM)"
+  if [ -n "$SID" ]; then
+    for rel in TikTok_Pro-48.1.4.apk \
+               splits/config.armeabi_v7a.apk \
+               splits/df_a_dex.apk \
+               splits/df_location.config.armeabi_v7a.apk \
+               splits/df_pns_biz.config.armeabi_v7a.apk; do
+      SZ=$(dc "stat -c%s /tmp/apk/$rel" | tr -d '\r')
+      echo "   writing $rel ($SZ bytes)"
+      DC_TIMEOUT=120 dc "$PM install-write -S $SZ $SID $(basename "$rel") /tmp/apk/$rel"
+    done
+    DC_TIMEOUT=120 dc "$PM install-commit $SID"
+  fi
+  dc "pm list packages | grep -i tiktok"
 else
   echo "   no ./apk dir"
 fi
 
 echo "== warm-up launch (dexopt) =="
-dc "monkey -p $PKG -c android.intent.category.LAUNCHER 1"
+dc "monkey -p $PKG -v 1"
 sleep 150
 dc "pidof $PKG"
 
