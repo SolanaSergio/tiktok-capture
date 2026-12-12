@@ -3,9 +3,11 @@
 # adb/adbd is flaky during the translated boot, so ALL device commands go
 # through `docker exec` (runs as root inside the container, no adb needed).
 # Frida is reached via its own port mapping (-p 27042).
+# Native-bridge props passed as docker args — redroid maps ro.* args to
+# properties (build.prop edits lose to cmdline args anyway).
 set -euo pipefail
 cd "$(dirname "$0")"
-NDK_IMG=redroid-houdini:12.0.0
+NDK_IMG=redroid-ndk:11.0.0
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
@@ -18,10 +20,20 @@ dc() {  # docker-exec into the android container; whole cmdline runs under sh
 
 echo "== [5/7] start redroid =="
 docker rm -f "$CONTAINER" 2>/dev/null || true
-mkdir -p "$DATA"
+rm -rf "$DATA"; mkdir -p "$DATA"   # fresh boot — stale /data kept the failed state
 docker run -d --name "$CONTAINER" --privileged \
   -v "$DATA":/data -p 5555:5555 -p 27042:27042 \
   "$NDK_IMG" \
+  ro.product.cpu.abilist=x86_64,arm64-v8a,x86,armeabi-v7a,armeabi \
+  ro.product.cpu.abilist64=x86_64,arm64-v8a \
+  ro.product.cpu.abilist32=x86,armeabi-v7a,armeabi \
+  ro.dalvik.vm.isa.arm=x86 \
+  ro.dalvik.vm.isa.arm64=x86_64 \
+  ro.enable.native.bridge.exec=1 \
+  ro.vendor.enable.native.bridge.exec=1 \
+  ro.vendor.enable.native.bridge.exec64=1 \
+  ro.dalvik.vm.native.bridge=libndk_translation.so \
+  ro.ndk_translation.version=0.2.3 \
   androidboot.redroid_width=720 \
   androidboot.redroid_height=1280 \
   androidboot.redroid_dpi=320 \
@@ -40,9 +52,9 @@ if [ "$BOOTED" != "1" ]; then
   echo "== boot diagnostics =="
   echo "-- procs --";            dc "ps -A | grep -E 'zygote|system_server|servicemanager|netd|init' | grep -v grep"
   echo "-- sockets --";          dc "ls -l /dev/socket/ 2>/dev/null | head -20"
-  echo "-- native bridge --";    dc "getprop | grep -iE 'native.bridge|houdini|nb|abilist|zygote'"
+  echo "-- native bridge --";    dc "getprop | grep -iE 'native.bridge|ndk|abilist|zygote|isa'"
   echo "-- crash buffer --";     dc "logcat -d -b crash -t 80 | tail -60"
-  echo "-- main errors --";      dc "logcat -d -t 800 | grep -iE 'zygote|abort|fatal|houdini|native.?bridge|linker|SIG|dlopen|cannot' | tail -60"
+  echo "-- main errors --";      dc "logcat -d -t 800 | grep -iE 'zygote|abort|fatal|ndk|native.?bridge|linker|SIG|dlopen|cannot' | tail -60"
   echo "-- dmesg --";            dc "dmesg 2>/dev/null | tail -30"
   echo "======================="
 fi
