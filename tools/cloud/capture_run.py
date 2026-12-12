@@ -12,7 +12,7 @@ ADB = ['adb', '-s', '127.0.0.1:5555', 'shell']
 def adb(cmd):
     return subprocess.run(ADB + [cmd], capture_output=True, text=True, timeout=30).stdout.strip()
 
-def wait_pid(pkg, timeout=120):
+def wait_pid(pkg, timeout=300):
     t0 = time.time()
     while time.time() - t0 < timeout:
         out = adb(f'pidof {pkg}')

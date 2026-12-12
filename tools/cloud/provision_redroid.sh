@@ -106,6 +106,11 @@ else
   echo "   no ./apk dir"
 fi
 
+echo "== warm-up launch (dexopt) =="
+adbc shell "monkey -p com.ss.android.ugc.tiktok.pro -c android.intent.category.LAUNCHER 1" || true
+sleep 150
+adbc shell "pidof com.ss.android.ugc.tiktok.pro || true"
+
 echo "== [7/7] frida =="
 if [ ! -f /tmp/frida-server ]; then
   curl -fL -o /tmp/fs.xz \
