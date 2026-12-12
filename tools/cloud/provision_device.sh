@@ -86,7 +86,7 @@ else
 fi
 
 echo "== warm-up launch (dexopt) =="
-dc "monkey -p $PKG -v 1"
+dc "monkey -p $PKG 1"
 sleep 150
 dc "pidof $PKG"
 

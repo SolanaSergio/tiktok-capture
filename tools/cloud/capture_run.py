@@ -57,11 +57,29 @@ def main():
         print(dc('logcat -d -t 400 | tail -80', cap=90), flush=True)
         sys.exit(1)
     print(f'[+] pid {pid} — attaching frida via 127.0.0.1:27042', flush=True)
+    # snapshot process state + crash trail
+    print(dc('ps -A | grep tiktok | grep -v grep'), flush=True)
+    print(dc('logcat -d -t 400 | grep -iE "tiktok|aweme|metasec|libc|SIG|abort|crash|native" | tail -40',
+             cap=90), flush=True)
 
     mgr = frida.get_device_manager()
     dev = mgr.add_remote_device('127.0.0.1:27042')
-    time.sleep(8)  # let ART settle inside the process
-    sess = dev.attach(pid)
+    sess = None
+    for attempt in range(10):
+        try:
+            sess = dev.attach(pid)
+            break
+        except frida.ProcessNotFoundError:
+            newpid = wait_pid(PKG, timeout=10)
+            if newpid and newpid != pid:
+                print(f'[+] process restarted as pid {newpid}', flush=True)
+                pid = newpid
+            time.sleep(3)
+    if sess is None:
+        print('[!] attach failed — process keeps dying; logcat:', flush=True)
+        print(dc('logcat -d -t 500 | grep -iE "tiktok|aweme|metasec|libc|SIG|abort|crash|DEBUG" | tail -60',
+                 cap=90), flush=True)
+        sys.exit(1)
     script = sess.create_script(open('capture_signs.js').read())
     f = open(OUT, 'a', buffering=1)
 
