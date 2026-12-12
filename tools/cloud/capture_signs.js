@@ -41,6 +41,27 @@ function desc(o) {
 }
 
 Java.perform(function () {
+  // metasec classes load during splash — poll until available instead of
+  // dying on a too-early attach
+  function tryHook(tries) {
+    try {
+      Java.use('ms.bd.o.k');
+    } catch (e) {
+      if (tries > 0) {
+        send({ ev: 'hook', msg: 'ms.bd.o.k not loaded yet, retry ' + tries });
+        setTimeout(function () { tryHook(tries - 1); }, 3000);
+      } else {
+        send({ ev: 'hook', msg: 'ms.bd.o.k NEVER loaded: ' + e });
+      }
+      return;
+    }
+    doHook();
+  }
+  tryHook(40);
+});
+
+function doHook() {
+  Java.perform(function () {
   var k = Java.use('ms.bd.o.k');
   var ovs = k.a.overloads;
   send({ ev: 'hook', msg: 'k.a overloads=' + ovs.length });
@@ -107,4 +128,5 @@ Java.perform(function () {
   };
   // probe: dump the current minted handle value seen in traffic
   send({ ev: 'hook', msg: 'oracle ready' });
-});
+  });
+}
