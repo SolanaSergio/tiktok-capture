@@ -6,8 +6,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-REDROID_IMG=redroid/redroid:11.0.0-latest
-NDK_IMG=redroid-ndk:11.0.0
+REDROID_IMG=redroid/redroid:12.0.0_64only-latest
+NDK_IMG=redroid-houdini:12.0.0
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
@@ -24,6 +24,7 @@ if ! lsmod | grep -q binder_linux; then
   $SUDO apt-get install -y -qq linux-modules-extra-$(uname -r) || true
   $SUDO modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
   $SUDO modprobe ashmem_linux || true
+  $SUDO modprobe binfmt_misc || true
 fi
 $SUDO mkdir -p /dev/binderfs
 $SUDO mount -t binder binder /dev/binderfs 2>/dev/null || true
@@ -36,10 +37,10 @@ echo "== [4/7] ARM translation (libndk) =="
 if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
   rm -rf /tmp/ndk && mkdir -p /tmp/ndk
   curl -fL -o /tmp/ndk/ndk.zip \
-    "https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/refs/heads/chromeos_zork.zip"
+    "https://github.com/supremegamers/vendor_intel_proprietary_houdini/archive/refs/heads/wsa-12.1.zip"
   unzip -q /tmp/ndk/ndk.zip -d /tmp/ndk/x
   SRC=$(find /tmp/ndk/x -maxdepth 2 -type d -name 'prebuilts' | head -1)
-  echo "   ndk src: $SRC"
+  echo "   houdini src: $SRC"
 
   docker create --name ndktmp "$REDROID_IMG"
   docker cp "$SRC/." ndktmp:/system/
@@ -47,13 +48,16 @@ if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
   TMPBP=$(mktemp)
   docker cp ndktmp:/system/build.prop "$TMPBP"
   grep -q libndk_translation "$TMPBP" || cat >> "$TMPBP" <<'PROP'
-ro.product.cpu.abilist=x86_64,x86,armeabi-v7a,armeabi
-ro.product.cpu.abilist32=x86,armeabi-v7a,armeabi
-ro.product.cpu.abilist64=x86_64
-ro.dalvik.vm.isa.arm=x86
+ro.product.cpu.abilist=x86_64,arm64-v8a,armeabi-v7a,armeabi
+ro.product.cpu.abilist32=armeabi-v7a,armeabi
+ro.product.cpu.abilist64=x86_64,arm64-v8a
+ro.dalvik.vm.isa.arm=x86_64
+ro.dalvik.vm.isa.arm64=x86_64
 ro.enable.native.bridge.exec=1
-ro.dalvik.vm.native.bridge=libndk_translation.so
-ro.ndk_translation.version=0.2.3
+ro.enable.native.bridge.exec64=1
+ro.dalvik.vm.native.bridge=libhoudini.so
+ro.vendor.native.bridge.name=libhoudini.so
+ro.vendor.native.bridge.name64=libhoudini.so
 PROP
   docker cp "$TMPBP" ndktmp:/system/build.prop
   docker commit ndktmp "$NDK_IMG" >/dev/null
