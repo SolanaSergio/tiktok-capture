@@ -57,12 +57,6 @@ def main():
         print('[!] app never showed a process — logcat tail:', flush=True)
         print(dc('logcat -d -t 400 | tail -80', cap=90), flush=True)
         sys.exit(1)
-    print(f'[+] pid {pid} — attaching frida via 127.0.0.1:27042', flush=True)
-    # snapshot process state + crash trail
-    print(dc('ps -A | grep tiktok | grep -v grep'), flush=True)
-    print(dc('logcat -d -t 400 | grep -iE "tiktok|aweme|metasec|libc|SIG|abort|crash|native" | tail -40',
-             cap=90), flush=True)
-
     mgr = frida.get_device_manager()
     devs = []
     for port in ('127.0.0.1:27042', '127.0.0.1:27043'):  # x86 then x86_64 server
@@ -70,24 +64,34 @@ def main():
             devs.append(mgr.add_remote_device(port))
         except Exception as e:
             print(f'   remote device {port} unavailable: {e}', flush=True)
-    time.sleep(10)  # let ART settle — attaching during translated dexopt kills the agent
+
+    # injection into the 32-bit translated process is racy — give ART a
+    # long settle window, then one clean attach; relaunch on restart
     sess = None
-    for attempt in range(15):
+    for attempt in range(6):
+        print('[+] waiting for app to settle...', flush=True)
+        time.sleep(35)
+        pid = wait_pid(PKG, timeout=15)
+        if not pid:
+            print('   app gone — relaunching', flush=True)
+            if comp:
+                dc(f'am start -n {comp}')
+            continue
+        print(f'[+] pid {pid} — attach attempt {attempt}', flush=True)
         for dev in devs:
             try:
                 sess = dev.attach(pid)
                 break
-            except (frida.ProcessNotFoundError, frida.ProcessNotRespondingError) as e:
-                pass
+            except Exception as e:
+                print(f'   {type(e).__name__}: {str(e)[:80]}', flush=True)
         if sess:
             break
-        if attempt < 3:
-            print(f'   attach attempt {attempt} failed', flush=True)
-            newpid = wait_pid(PKG, timeout=10)
-            if newpid and newpid != pid:
-                print(f'[+] process restarted as pid {newpid}', flush=True)
-                pid = newpid
-            time.sleep(4)
+        # attach crashed the process — relaunch fresh for next attempt
+        dc(f'am force-stop {PKG}'); time.sleep(2)
+        if comp:
+            dc(f'am start -n {comp}')
+        else:
+            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
     if sess is None:
         print('[!] attach failed — what frida sees:', flush=True)
         try:
