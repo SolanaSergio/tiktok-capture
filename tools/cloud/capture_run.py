@@ -30,7 +30,7 @@ def main():
     pid = wait_pid(PKG)
     if not pid:
         print('[!] app never showed a process — check logcat', flush=True)
-        subprocess.run(ADB + ['logcat -d -t 200 | grep -i -E "tiktok|musically|art|ndk" | tail -30'],
+        subprocess.run(ADB + ['logcat -d -t 600 | tail -120'],
                        capture_output=False)
         sys.exit(1)
     print(f'[+] pid {pid} — attaching frida', flush=True)
