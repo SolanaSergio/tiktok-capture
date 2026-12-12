@@ -28,11 +28,12 @@ def wait_pid(pkg, timeout=420):
         out = dc(f'pidof {pkg}')
         if out.isdigit():
             return int(out)
-        out = dc(f'ps -A | grep {pkg} | grep -v grep')
+        # exact-name match only — child procs like <pkg>:web share the prefix
+        out = dc(f'ps -A -o PID,NAME 2>/dev/null || ps -A')
         for line in out.splitlines():
-            for tok in line.split()[1:3]:
-                if tok.isdigit() and int(tok) > 100:
-                    return int(tok)
+            parts = line.split()
+            if len(parts) >= 2 and parts[-1] == pkg and parts[0].isdigit():
+                return int(parts[0])
         time.sleep(4)
     return None
 
