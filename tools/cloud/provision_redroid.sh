@@ -67,14 +67,14 @@ else
   echo "   $NDK_IMG already exists"
 fi
 
-adbc() {  # adb with reconnect (bounded — wait-for-device can hang forever)
-  for _ in 1 2 3; do
-    timeout 60 adb -s 127.0.0.1:5555 "$@" && return 0
+adbc() {  # adb with reconnect (bounded — fail fast when device dead)
+  for _ in 1 2; do
+    timeout 45 adb -s 127.0.0.1:5555 "$@" && return 0
     adb connect 127.0.0.1:5555 >/dev/null 2>&1
-    timeout 60 adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || adb reconnect 127.0.0.1:5555 2>/dev/null
-    sleep 5
+    timeout 20 adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || true
+    sleep 3
   done
-  timeout 60 adb -s 127.0.0.1:5555 "$@"
+  timeout 45 adb -s 127.0.0.1:5555 "$@" || true
 }
 
 echo "== [5/7] start redroid =="
