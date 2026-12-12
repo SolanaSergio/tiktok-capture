@@ -120,6 +120,7 @@ function doHook() {
           var m = kk.a(0x4000002, 0, 0, '473824', null);
           lastHandle = (m && m.longValue) ? m.longValue() : m;
         }
+        if (lastHandle === null) { err = 'no handle (native not ready)'; return; }
         var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
         var ret = kk.a(0x3000001, 0, lastHandle, url, hdrArr);
         var RA = Java.use('java.lang.reflect.Array');

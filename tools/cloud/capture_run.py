@@ -183,10 +183,10 @@ def main():
         line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
         print(line[:2000], flush=True)
         f.write(line + '\n')
-        pending.pop(0)
         if isinstance(res, dict) and res.get('error'):
-            time.sleep(0.4)  # metasec still warming — retry same probe
+            time.sleep(0.35)  # natives not registered yet — retry same probe
             continue
+        pending.pop(0)
         time.sleep(0.5)
     # keep collecting natural sign calls for whatever life is left
     detached_at = None
