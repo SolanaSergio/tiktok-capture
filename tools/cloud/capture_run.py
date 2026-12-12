@@ -65,17 +65,19 @@ def main():
 
     mgr = frida.get_device_manager()
     dev = mgr.add_remote_device('127.0.0.1:27042')
+    time.sleep(10)  # let ART settle — attaching during translated dexopt kills the agent
     sess = None
-    for attempt in range(10):
+    for attempt in range(15):
         try:
             sess = dev.attach(pid)
             break
-        except frida.ProcessNotFoundError:
+        except (frida.ProcessNotFoundError, frida.ProcessNotRespondingError) as e:
+            print(f'   attach attempt {attempt}: {type(e).__name__}', flush=True)
             newpid = wait_pid(PKG, timeout=10)
             if newpid and newpid != pid:
                 print(f'[+] process restarted as pid {newpid}', flush=True)
                 pid = newpid
-            time.sleep(3)
+            time.sleep(4)
     if sess is None:
         print('[!] attach failed — process keeps dying; logcat:', flush=True)
         print(dc('logcat -d -t 500 | grep -iE "tiktok|aweme|metasec|libc|SIG|abort|crash|DEBUG" | tail -60',
