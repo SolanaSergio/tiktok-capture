@@ -1,12 +1,21 @@
 #!/bin/bash
+# provision_device.sh — boot redroid, install app, start frida-server.
 set -euo pipefail
 cd "$(dirname "$0")"
-REDROID_IMG=redroid/redroid:12.0.0_64only-latest
 NDK_IMG=redroid-houdini:12.0.0
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
-SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+
+adbc() {  # adb with reconnect (bounded — fail fast when device dead)
+  for _ in 1 2; do
+    timeout 45 adb -s 127.0.0.1:5555 "$@" && return 0
+    adb connect 127.0.0.1:5555 >/dev/null 2>&1
+    timeout 20 adb -s 127.0.0.1:5555 wait-for-device 2>/dev/null || true
+    sleep 3
+  done
+  timeout 45 adb -s 127.0.0.1:5555 "$@" || true
+}
 
 echo "== [5/7] start redroid =="
 docker rm -f "$CONTAINER" 2>/dev/null || true
@@ -20,10 +29,14 @@ docker run -d --name "$CONTAINER" --privileged \
   androidboot.redroid_gpu_mode=guest
 sleep 15
 adb connect 127.0.0.1:5555 || true
-for i in $(seq 1 40); do
-  adbc shell getprop sys.boot_completed 2>/dev/null | grep -q 1 && break
+for i in $(seq 1 18); do
+  timeout 15 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | grep -q 1 && break
   sleep 5
 done
+echo "--- container status ---"
+docker ps -a --format '{{.Names}} {{.Status}}'
+docker logs --tail 40 "$CONTAINER" 2>&1 | tail -40
+echo "------------------------"
 adbc root 2>/dev/null || true
 echo "   abilist: $(adbc shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
 echo "   booted:  $(adbc shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
