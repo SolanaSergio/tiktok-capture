@@ -11,8 +11,9 @@ FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
 PKG=com.ss.android.ugc.tiktok.pro
 
-dc() {  # docker-exec into the android container (DC_TIMEOUT overrides 60s cap)
-  timeout "${DC_TIMEOUT:-60}" docker exec -e PATH=/system/bin:/system/xbin "$CONTAINER" "$@" || true
+dc() {  # docker-exec into the android container; whole cmdline runs under sh
+  timeout "${DC_TIMEOUT:-60}" docker exec -e PATH=/system/bin:/system/xbin \
+    "$CONTAINER" sh -c "$*" || true
 }
 
 echo "== [5/7] start redroid =="
@@ -31,9 +32,20 @@ for i in $(seq 1 80); do
   dc getprop sys.boot_completed | grep -q 1 && { echo "   booted after ~$((i*8))s"; break; }
   sleep 8
 done
+BOOTED=$(dc getprop sys.boot_completed | tr -d '\r')
 echo "   abilist: $(dc getprop ro.product.cpu.abilist | tr -d '\r')"
-echo "   booted:  $(dc getprop sys.boot_completed | tr -d '\r')"
+echo "   booted:  $BOOTED"
 docker ps -a --format '{{.Names}} {{.Status}}'
+if [ "$BOOTED" != "1" ]; then
+  echo "== boot diagnostics =="
+  echo "-- procs --";            dc "ps -A | grep -E 'zygote|system_server|servicemanager|netd|init' | grep -v grep"
+  echo "-- sockets --";          dc "ls -l /dev/socket/ 2>/dev/null | head -20"
+  echo "-- native bridge --";    dc "getprop | grep -iE 'native.bridge|houdini|nb|abilist|zygote'"
+  echo "-- crash buffer --";     dc "logcat -d -b crash -t 80 | tail -60"
+  echo "-- main errors --";      dc "logcat -d -t 800 | grep -iE 'zygote|abort|fatal|houdini|native.?bridge|linker|SIG|dlopen|cannot' | tail -60"
+  echo "-- dmesg --";            dc "dmesg 2>/dev/null | tail -30"
+  echo "======================="
+fi
 
 echo "== [6/7] install TikTok =="
 if [ -d apk ]; then
