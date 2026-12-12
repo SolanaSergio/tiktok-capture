@@ -1,60 +1,66 @@
 #!/usr/bin/env python3
-# capture_run.py — launch TikTok via adb (cold start under ARM translation
-# is slow), wait for the process, attach Frida, collect JSONL.
+# capture_run.py — launch TikTok inside the redroid container (via docker exec,
+# no adb), wait for the process, attach Frida over the mapped 27042 port,
+# collect JSONL.
 # usage: capture_run.py [seconds]
 import frida, json, sys, time, subprocess
 
 PKG = 'com.ss.android.ugc.tiktok.pro'
 OUT = 'capture.jsonl'
 DURATION = int(sys.argv[1]) if len(sys.argv) > 1 else 480
-ADB = ['adb', '-s', '127.0.0.1:5555', 'shell']
+CONTAINER = 'redroid'
 
-def adb(cmd):
-    return subprocess.run(ADB + [cmd], capture_output=True, text=True, timeout=30).stdout.strip()
+def dc(cmd, tries=3, cap=60):
+    """docker exec into the container; returns stdout ('' on failure)."""
+    args = ['docker', 'exec', '-e', 'PATH=/system/bin:/system/xbin',
+            CONTAINER, 'sh', '-c', cmd]
+    for _ in range(tries):
+        try:
+            return subprocess.run(args, capture_output=True, text=True,
+                                  timeout=cap).stdout.strip()
+        except subprocess.TimeoutExpired:
+            time.sleep(3)
+    return ''
 
-def wait_pid(pkg, timeout=300):
+def wait_pid(pkg, timeout=420):
     t0 = time.time()
     while time.time() - t0 < timeout:
-        for probe in (f'pidof {pkg}',):
-            out = adb(probe)
-            if out.isdigit():
-                return int(out)
-        out = adb(f'ps -A | grep {pkg} | head -5')
-        if out.strip():
-            m = out.split()
-            for tok in m:
+        out = dc(f'pidof {pkg}')
+        if out.isdigit():
+            return int(out)
+        out = dc(f'ps -A | grep {pkg} | grep -v grep')
+        for line in out.splitlines():
+            for tok in line.split()[1:3]:
                 if tok.isdigit() and int(tok) > 100:
                     return int(tok)
-        time.sleep(3)
+        time.sleep(4)
     return None
 
 def resolve_launcher(pkg):
-    out = adb(f'cmd package resolve-activity --brief -a android.intent.action.MAIN '
-              f'-c android.intent.category.LAUNCHER {pkg}')
+    out = dc(f'cmd package resolve-activity --brief -a android.intent.action.MAIN '
+             f'-c android.intent.category.LAUNCHER {pkg}')
     lines = [l.strip() for l in out.splitlines() if '/' in l]
     return lines[-1] if lines else None
 
 def main():
-    subprocess.run(ADB + [f'am force-stop {PKG}'], capture_output=True)
+    dc(f'am force-stop {PKG}')
     comp = resolve_launcher(PKG)
     print(f'[+] launcher component: {comp}', flush=True)
     if comp:
-        subprocess.run(ADB + [f'am start -n {comp}'], capture_output=True)
+        dc(f'am start -n {comp}')
     else:
-        subprocess.run(ADB + [f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1'],
-                       capture_output=True)
+        dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
     print('[+] app launched, waiting for process...', flush=True)
     pid = wait_pid(PKG)
     if not pid:
-        print('[!] app never showed a process — check logcat', flush=True)
-        subprocess.run(ADB + ['logcat -d -t 600 | tail -120'],
-                       capture_output=False)
+        print('[!] app never showed a process — logcat tail:', flush=True)
+        print(dc('logcat -d -t 400 | tail -80', cap=90), flush=True)
         sys.exit(1)
-    print(f'[+] pid {pid} — attaching frida', flush=True)
+    print(f'[+] pid {pid} — attaching frida via 127.0.0.1:27042', flush=True)
 
-    dev = frida.get_usb_device(timeout=60)
-    # give ART time to come up inside the process
-    time.sleep(10)
+    mgr = frida.get_device_manager()
+    dev = mgr.add_remote_device('127.0.0.1:27042')
+    time.sleep(8)  # let ART settle inside the process
     sess = dev.attach(pid)
     script = sess.create_script(open('capture_signs.js').read())
     f = open(OUT, 'a', buffering=1)
