@@ -6,14 +6,20 @@
 
 function desc(o) {
   if (o === null || o === undefined) return null;
+  var t = typeof o;
+  if (t === 'number' || t === 'bigint' || t === 'string' || t === 'boolean')
+    return o;
   try {
     var cls = o.getClass().getName();
-    // arrays
+    // arrays (incl. byte[] / String[]) via reflection
     if (cls.charAt(0) === '[') {
-      var n = Math.min(Java.arrayFactory ? 64 : 64, 64);
+      var RA = Java.use('java.lang.reflect.Array');
+      var len = RA.getLength(o);
       var arr = [];
-      var len = o.length;
-      for (var i = 0; i < len && i < 64; i++) arr.push(String(o[i]));
+      for (var i = 0; i < len && i < 96; i++) {
+        var el = RA.get(o, i);
+        arr.push(el === null ? null : String(el));
+      }
       return { cls: cls, arr: arr, len: len };
     }
     // Map -> dump entries (bounded)
@@ -30,7 +36,7 @@ function desc(o) {
     }
     return { cls: cls, str: String(o).slice(0, 4096) };
   } catch (e) {
-    return { err: String(e) };
+    return { err: String(e), tag: t };
   }
 }
 
