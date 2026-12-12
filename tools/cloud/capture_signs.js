@@ -76,10 +76,14 @@ function doHook() {
       var ret = ov.apply(this, arguments);
       // cache the live sign-handle from natural traffic:
       // 0x3000001 sign call: arg2 = handle; 0x4000002 mint: ret = handle
-      if (arguments[0] === 50331649) lastHandle = arguments[2];
-      if (arguments[0] === 67108866 && ret !== null) {
-        lastHandle = (ret.longValue) ? ret.longValue() : ret;
+      function norm(v) {
+        if (v === null || v === undefined) return null;
+        if (v.longValue) return v.longValue();
+        if (typeof v === 'object') { try { return parseInt(String(v)); } catch (e) { return null; } }
+        return v;
       }
+      if (arguments[0] === 50331649) lastHandle = norm(arguments[2]);
+      if (arguments[0] === 67108866 && ret !== null) lastHandle = norm(ret);
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -132,6 +136,39 @@ function doHook() {
     if (err) return { error: err };
     return result;
   };
+  // freeze 'lynx-card' threads on sight — they SEGV ~2s in under libndk
+  // (ICU bidi bad-trampoline path); SIGSTOP them before they render.
+  var frozen = {};
+  try {
+    var sc = new NativeFunction(
+      Module.getExportByName('libc.so', 'syscall'), 'int', ['int', 'int', 'int']);
+    setInterval(function () {
+      try {
+        Java.perform(function () {
+          Process.enumerateThreads().forEach(function (t) {
+            if (frozen[t.id]) return;
+            try {
+              var fr = Java.use('java.io.FileReader').$new(
+                '/proc/self/task/' + t.id + '/comm');
+              var ch = Java.array('char', [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+              var n = fr.read(ch, 0, 16);
+              fr.close();
+              var name = '';
+              for (var i = 0; i < n; i++) name += ch[i];
+              if (name.indexOf('lynx-card') >= 0) {
+                frozen[t.id] = 1;
+                sc(238, t.id, 19);  // tkill(tid, SIGSTOP)
+                send({ ev: 'hook', msg: 'froze lynx thread ' + t.id });
+              }
+            } catch (e) {}
+          });
+        });
+      } catch (e) {}
+    }, 120);
+  } catch (e) {
+    send({ ev: 'hook', msg: 'thread-freeze setup failed: ' + e });
+  }
+
   // pre-mint a handle ~400ms in (native lib initialized by then) so
   // oracle calls don't burn their ~1.5s window on the mint
   setTimeout(function () {
