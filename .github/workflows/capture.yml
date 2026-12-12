@@ -29,8 +29,11 @@ jobs:
           tar xf /tmp/apk.tar -C tools/cloud/apk --strip-components=1
           ls -la tools/cloud/apk tools/cloud/apk/splits
 
-      - name: provision redroid + frida
-        run: bash tools/cloud/provision_redroid.sh
+      - name: provision image
+        run: bash tools/cloud/provision_image.sh
+
+      - name: provision device + frida
+        run: bash tools/cloud/provision_device.sh
 
       - name: capture signing calls
         run: |

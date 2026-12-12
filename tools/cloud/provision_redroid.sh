@@ -31,12 +31,12 @@ $SUDO mount -t binder binder /dev/binderfs 2>/dev/null || true
 ls /dev/binder* /dev/binderfs/ 2>/dev/null || echo "!! binder device missing"
 
 echo "== [3/7] redroid image =="
-docker pull "$REDROID_IMG" || $SUDO docker pull "$REDROID_IMG"
+timeout 600 docker pull "$REDROID_IMG" || timeout 600 $SUDO docker pull "$REDROID_IMG"
 
 echo "== [4/7] ARM translation (libndk) =="
 if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
   rm -rf /tmp/ndk && mkdir -p /tmp/ndk
-  curl -fL -o /tmp/ndk/ndk.zip \
+  curl -fL --retry 3 --connect-timeout 20 --max-time 300 -o /tmp/ndk/ndk.zip \
     "https://github.com/supremegamers/vendor_intel_proprietary_houdini/archive/refs/heads/wsa-12.1.zip"
   unzip -q /tmp/ndk/ndk.zip -d /tmp/ndk/x
   SRC=$(find /tmp/ndk/x -maxdepth 2 -type d -name 'prebuilts' | head -1)
@@ -117,11 +117,11 @@ adbc shell "pidof com.ss.android.ugc.tiktok.pro || true"
 
 echo "== [7/7] frida =="
 if [ ! -f /tmp/frida-server ]; then
-  curl -fL -o /tmp/fs.xz \
+  curl -fL --retry 3 --connect-timeout 20 --max-time 240 -o /tmp/fs.xz \
     "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-x86_64.xz"
   unxz -f /tmp/fs.xz && mv /tmp/fs /tmp/frida-server && chmod +x /tmp/frida-server
 fi
-python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
+timeout 240 python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
 adbc push /tmp/frida-server /data/local/tmp/frida-server
 adbc shell "chmod 755 /data/local/tmp/frida-server"
