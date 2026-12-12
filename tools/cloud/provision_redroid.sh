@@ -40,6 +40,22 @@ if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
   echo "   libndk src: $SRC"
   chmod -R +x "$SRC"
 
+  # patch DoBadTrampoline -> return 0 (was: log_assert+int3 abort).
+  # ARM code calling an unproxied JNI fn (ubidi_openSized_66 / ICU) was
+  # killing the app ~40s in. Pinned commit => fixed file offset 0xe4550.
+  python3 - "$SRC/lib/libndk_translation.so" <<'PY'
+import sys
+f = sys.argv[1]
+d = bytearray(open(f, 'rb').read())
+OFF = 0xe4550
+want = bytes.fromhex('5589e5535683e4f08b4d08e800000000')
+if d[OFF:OFF+15] != want:
+    sys.exit(f'!! DoBadTrampoline prologue mismatch at {hex(OFF)} — skip patch')
+d[OFF:OFF+3] = bytes.fromhex('31c0c3')  # xor eax,eax; ret
+open(f, 'wb').write(d)
+print(f'   patched DoBadTrampoline @ {hex(OFF)} -> ret 0')
+PY
+
   docker create --name ndktmp "$REDROID_IMG"
   docker cp "$SRC/." ndktmp:/system/
   docker commit ndktmp "$NDK_IMG" >/dev/null
