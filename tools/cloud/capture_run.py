@@ -65,13 +65,11 @@ def main():
         except Exception as e:
             print(f'   remote device {port} unavailable: {e}', flush=True)
 
-    # injection into the 32-bit translated process is racy — give ART a
-    # long settle window, then one clean attach; relaunch on restart
+    # the app self-aborts ~40s in via libndk DoBadTrampoline (ubidi/ICU) —
+    # race it: attach as soon as the pid exists, relaunch if it dies first
     sess = None
-    for attempt in range(6):
-        print('[+] waiting for app to settle...', flush=True)
-        time.sleep(35)
-        pid = wait_pid(PKG, timeout=15)
+    for attempt in range(12):
+        pid = wait_pid(PKG, timeout=20)
         if not pid:
             print('   app gone — relaunching', flush=True)
             if comp:
@@ -86,12 +84,7 @@ def main():
                 print(f'   {type(e).__name__}: {str(e)[:80]}', flush=True)
         if sess:
             break
-        # attach crashed the process — relaunch fresh for next attempt
-        dc(f'am force-stop {PKG}'); time.sleep(2)
-        if comp:
-            dc(f'am start -n {comp}')
-        else:
-            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
+        time.sleep(1)
     if sess is None:
         print('[!] attach failed — what frida sees:', flush=True)
         try:
@@ -118,13 +111,12 @@ def main():
     script.on('message', on_msg)
     script.load()
     print(f'[+] capturing for {DURATION}s', flush=True)
-    t0 = time.time()
-    while time.time() - t0 < DURATION:
-        time.sleep(1)
+
     # on-demand oracle probes — controlled matrix:
     #  A1/A2 same input 3s apart -> isolates time-dependent bytes
     #  B1 different query        -> isolates URL contribution
     #  C1 different endpoint     -> path contribution
+    # run early — the app self-aborts ~40s in; retry while metasec warms up
     ua = ('["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
           'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
     base = ('https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
@@ -136,15 +128,28 @@ def main():
         ('C1', 'https://api16-normal-c-useast2a.tiktokv.com/aweme/v2/feed/'
                '?aid=473824&_rticket=1797099999000', ua),
     ]
-    for tag, u, h in probes:
+    t0 = time.time()
+    pending = list(probes)
+    while pending and time.time() - t0 < 150:
+        tag, u, h = pending[0]
         try:
             res = script.exports.sign(u, h)
-            line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
-            print(line[:2000], flush=True)
-            f.write(line + '\n')
         except Exception as e:
-            print(f'[!] oracle {tag} failed:', e, flush=True)
+            print(f'[!] oracle {tag} rpc err: {str(e)[:80]} — retry in 5s',
+                  flush=True)
+            time.sleep(5)
+            continue
+        line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
+        print(line[:2000], flush=True)
+        f.write(line + '\n')
+        pending.pop(0)
+        if isinstance(res, dict) and res.get('error'):
+            time.sleep(5)  # metasec still warming — retry same probe
+            continue
         time.sleep(3)
+    # keep collecting natural sign calls for whatever life is left
+    while time.time() - t0 < DURATION:
+        time.sleep(1)
     f.close()
     print('[+] done ->', OUT, flush=True)
 
