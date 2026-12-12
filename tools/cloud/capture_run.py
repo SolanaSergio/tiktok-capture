@@ -73,25 +73,44 @@ def main():
             print(f'   remote device {port} unavailable: {e}', flush=True)
 
     # the app self-aborts ~40s in via libndk DoBadTrampoline (ubidi/ICU) —
-    # race it: attach as soon as the pid exists, relaunch if it dies first
+    # prefer spawn() so the agent is injected before app code runs
     sess = None
-    for attempt in range(12):
-        pid = wait_pid(PKG, timeout=20)
-        if not pid:
-            print('   app gone — relaunching', flush=True)
-            if comp:
-                dc(f'am start -n {comp}')
-            continue
-        print(f'[+] pid {pid} — attach attempt {attempt}', flush=True)
-        for dev in devs:
-            try:
-                sess = dev.attach(pid)
-                break
-            except Exception as e:
-                print(f'   {type(e).__name__}: {str(e)[:80]}', flush=True)
-        if sess:
+    spawned_dev = None
+    dc(f'am force-stop {PKG}')
+    for dev in devs:
+        try:
+            pid = dev.spawn([PKG])
+            sess = dev.attach(pid)
+            spawned_dev = dev
+            print(f'[+] spawned pid {pid} via {dev} — agent in before launch',
+                  flush=True)
             break
-        time.sleep(1)
+        except Exception as e:
+            print(f'   spawn failed: {type(e).__name__}: {str(e)[:80]}',
+                  flush=True)
+    if sess is None:
+        # fallback: plain launch + race the abort clock
+        if comp:
+            dc(f'am start -n {comp}')
+        else:
+            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
+        for attempt in range(12):
+            pid = wait_pid(PKG, timeout=20)
+            if not pid:
+                print('   app gone — relaunching', flush=True)
+                if comp:
+                    dc(f'am start -n {comp}')
+                continue
+            print(f'[+] pid {pid} — attach attempt {attempt}', flush=True)
+            for dev in devs:
+                try:
+                    sess = dev.attach(pid)
+                    break
+                except Exception as e:
+                    print(f'   {type(e).__name__}: {str(e)[:80]}', flush=True)
+            if sess:
+                break
+            time.sleep(1)
     if sess is None:
         print('[!] attach failed — what frida sees:', flush=True)
         try:
@@ -117,6 +136,9 @@ def main():
 
     script.on('message', on_msg)
     script.load()
+    if spawned_dev is not None:
+        spawned_dev.resume(pid)
+        print('[+] resumed spawned app', flush=True)
     print(f'[+] capturing for {DURATION}s', flush=True)
 
     # on-demand oracle probes — controlled matrix:
