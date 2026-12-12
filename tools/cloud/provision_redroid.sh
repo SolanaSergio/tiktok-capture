@@ -36,13 +36,13 @@ echo "== [4/7] ARM translation (libndk) =="
 if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
   rm -rf /tmp/ndk && mkdir -p /tmp/ndk
   curl -fL -o /tmp/ndk/ndk.zip \
-    "https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/refs/heads/main.zip"
+    "https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/refs/heads/chromeos_zork.zip"
   unzip -q /tmp/ndk/ndk.zip -d /tmp/ndk/x
-  SRC=$(find /tmp/ndk/x -maxdepth 1 -type d -name '*ndk_translation*' | head -1)/prebuilt
+  SRC=$(find /tmp/ndk/x -maxdepth 2 -type d -name 'prebuilts' | head -1)
+  echo "   ndk src: $SRC"
 
   docker create --name ndktmp "$REDROID_IMG"
-  cp -r "$SRC/system" /tmp/ndk/sysroot 2>/dev/null || { mkdir -p /tmp/ndk/sysroot && cp -r "$SRC" /tmp/ndk/sysroot/; }
-  docker cp /tmp/ndk/sysroot/. ndktmp:/system/
+  docker cp "$SRC/." ndktmp:/system/
 
   TMPBP=$(mktemp)
   docker cp ndktmp:/system/build.prop "$TMPBP"
