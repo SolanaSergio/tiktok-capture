@@ -23,17 +23,24 @@ def dc(cmd, tries=3, cap=60):
     return ''
 
 def wait_pid(pkg, timeout=420):
+    # pidof matches 15-char-truncated comm -> also hits <pkg>:web children;
+    # match the full cmdline instead
     t0 = time.time()
     while time.time() - t0 < timeout:
-        out = dc(f'pidof {pkg}')
-        if out.isdigit():
-            return int(out)
-        # exact-name match only — child procs like <pkg>:web share the prefix
+        out = dc(f'for p in /proc/[0-9]*/cmdline; do '
+                 f'c=$(tr -d "\\0 " < "$p" 2>/dev/null); '
+                 f'[ "$c" = "{pkg}" ] && echo "${{p%%/cmdline*}}"; done')
+        for line in out.splitlines():
+            d = ''.join(ch for ch in line if ch.isdigit())
+            if d:
+                return int(d)
         out = dc(f'ps -A -o PID,NAME 2>/dev/null || ps -A')
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[-1] == pkg and parts[0].isdigit():
-                return int(parts[0])
+                cl = dc(f'tr "\\0" " " < /proc/{parts[0]}/cmdline').strip()
+                if cl == pkg:
+                    return int(parts[0])
         time.sleep(4)
     return None
 
