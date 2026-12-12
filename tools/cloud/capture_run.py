@@ -15,17 +15,34 @@ def adb(cmd):
 def wait_pid(pkg, timeout=300):
     t0 = time.time()
     while time.time() - t0 < timeout:
-        out = adb(f'pidof {pkg}')
-        if out.isdigit():
-            return int(out)
+        for probe in (f'pidof {pkg}',):
+            out = adb(probe)
+            if out.isdigit():
+                return int(out)
+        out = adb(f'ps -A | grep {pkg} | head -5')
+        if out.strip():
+            m = out.split()
+            for tok in m:
+                if tok.isdigit() and int(tok) > 100:
+                    return int(tok)
         time.sleep(3)
     return None
 
+def resolve_launcher(pkg):
+    out = adb(f'cmd package resolve-activity --brief -a android.intent.action.MAIN '
+              f'-c android.intent.category.LAUNCHER {pkg}')
+    lines = [l.strip() for l in out.splitlines() if '/' in l]
+    return lines[-1] if lines else None
+
 def main():
     subprocess.run(ADB + [f'am force-stop {PKG}'], capture_output=True)
-    # cold launch (slow under ARM translation — first boot does dexopt)
-    subprocess.run(ADB + [f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1'],
-                   capture_output=True)
+    comp = resolve_launcher(PKG)
+    print(f'[+] launcher component: {comp}', flush=True)
+    if comp:
+        subprocess.run(ADB + [f'am start -n {comp}'], capture_output=True)
+    else:
+        subprocess.run(ADB + [f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1'],
+                       capture_output=True)
     print('[+] app launched, waiting for process...', flush=True)
     pid = wait_pid(PKG)
     if not pid:
