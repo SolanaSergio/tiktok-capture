@@ -61,7 +61,8 @@ fi
 
 echo "== [6/7] install TikTok =="
 if [ -d apk ]; then
-  docker cp apk "$CONTAINER":/tmp/apk 2>/dev/null || true
+  docker cp apk "$CONTAINER":/data/local/tmp/apk
+  dc "ls -l /data/local/tmp/apk /data/local/tmp/apk/splits | head -10"
   PM=pm
   SID=$(dc "pm install-create" | tr -d '\r' | grep -oE '[0-9]+')
   [ -z "$SID" ] && { PM="cmd package"; SID=$(dc "cmd package install-create" | tr -d '\r' | grep -oE '[0-9]+'); }
@@ -72,9 +73,10 @@ if [ -d apk ]; then
                splits/df_a_dex.apk \
                splits/df_location.config.armeabi_v7a.apk \
                splits/df_pns_biz.config.armeabi_v7a.apk; do
-      SZ=$(dc "stat -c%s /tmp/apk/$rel" | tr -d '\r')
+      SZ=$(dc "stat -c%s /data/local/tmp/apk/$rel" | tr -d '\r')
+      [ -z "$SZ" ] && { echo "   !! missing $rel"; continue; }
       echo "   writing $rel ($SZ bytes)"
-      DC_TIMEOUT=120 dc "$PM install-write -S $SZ $SID $(basename "$rel") /tmp/apk/$rel"
+      DC_TIMEOUT=180 dc "$PM install-write -S $SZ $SID $(basename "$rel") /data/local/tmp/apk/$rel"
     done
     DC_TIMEOUT=120 dc "$PM install-commit $SID"
   fi
