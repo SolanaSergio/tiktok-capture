@@ -210,6 +210,7 @@ def main():
 
         oracle_ready = [False]
         ka_seen = [0]
+        nat_sign = [None]  # first natural 0x3000001 call: (url, hdr_list, ret)
         def on_msg(m, d):
             if m['type'] == 'send':
                 p = m['payload']
@@ -217,6 +218,16 @@ def main():
                     oracle_ready[0] = True
                 if isinstance(p, dict) and p.get('ev') == 'ka':
                     ka_seen[0] += 1
+                    # stash a natural sign call for oracle replay
+                    a = p.get('args') or []
+                    if (nat_sign[0] is None and a[:1] == [50331649]
+                            and isinstance(a[3], str)
+                            and isinstance(p.get('ret'), dict)
+                            and isinstance(p['ret'].get('arr'), list)
+                            and isinstance(a[4], dict)
+                            and isinstance(a[4].get('arr'), list)
+                            and len(a[4]['arr']) > 0):
+                        nat_sign[0] = (a[3], a[4]['arr'], p['ret']['arr'])
                 line = json.dumps(p)
                 print(line[:300], flush=True)
                 f.write(line + '\n')
@@ -275,16 +286,19 @@ def main():
         #  D1/D2 second pass            -> handle-reuse stability
         ua = ('["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
               'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
+        # fixed _rticket inside a cycle so same-url probes share time input
+        fx = '&_rticket=%d' % int(time.time() * 1000)
         def rt():
             return '&_rticket=%d' % int(time.time() * 1000)
         base = ('https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
                 '?device_platform=android&aid=473824')
         probes = [
-            (f'c{cycle}A1', base + rt(), ua),
-            (f'c{cycle}A2', base + rt(), ua),
-            (f'c{cycle}B1', base + rt() + '&probe_extra=1', ua),
-            (f'c{cycle}C1', 'https://api16-normal-c-useast2a.tiktokv.com'
-                            '/aweme/v2/feed/?aid=473824' + rt(), ua),
+            # S1/S2: BYTE-IDENTICAL inputs — determinism check (nonce?)
+            (f'c{cycle}S1', base + fx, ua),
+            (f'c{cycle}S2', base + fx, ua),
+            # V1: single-char mutation — avalanche sanity
+            (f'c{cycle}V1', base + fx + '&z=0', ua),
+            # R1: exact replay of a natural sign call (added post-hoc below)
             (f'c{cycle}D1', base + rt(), ua),
             (f'c{cycle}D2', base + rt(), ua),
         ]
@@ -332,6 +346,28 @@ def main():
                 continue
             pending.pop(0)
             time.sleep(0.4)
+        # natural-sign replay: re-sign the first captured natural call's
+        # exact (url, arg5) — byte-equality vs the app's own ret proves
+        # determinism + that the handle isn't in the cipher path
+        if nat_sign[0] is not None and not getattr(sess, 'is_detached', False):
+            nurl, nhdr, nret = nat_sign[0]
+            box = {}
+            def _replay():
+                try:
+                    box['res'] = script.exports.sign(nurl, json.dumps(nhdr))
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_replay, daemon=True)
+            t.start()
+            t.join(15)
+            res = box.get('res', {'error': str(box.get('exc'))})
+            match = (isinstance(res, dict)
+                     and res.get('headers') == nret)
+            line = json.dumps({'ev': 'oracle', 'tag': f'c{cycle}R1',
+                               'url': nurl, 'res': res,
+                               'natural_ret': nret, 'match': match})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
         # teardown — the next iteration force-stops and re-spawns anyway
         run_with_timeout(sess.detach, 10)
         dc(f'am force-stop {PKG}')
