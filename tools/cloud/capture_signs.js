@@ -36,6 +36,12 @@ function desc(o) {
     }
     return { cls: cls, str: String(o).slice(0, 4096) };
   } catch (e) {
+    // frida's primitive-long arg wrappers have no getClass — their toString
+    // still yields the decimal value, which is all we need for handles
+    try {
+      var s = String(o);
+      if (s && s.indexOf('[object') !== 0) return { cls: '(js)', str: s };
+    } catch (e2) {}
     return { err: String(e), tag: t };
   }
 }

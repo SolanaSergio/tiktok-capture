@@ -292,14 +292,19 @@ def main():
     # rpc export registers, tight 300ms retries
     ua = ('["user-agent","com.ss.android.ugc.tiktok.pro/480104 (Linux; U; '
           'Android 11; en; redroid11_x86_64; Build/RD2A.211001.002)"]')
+    def rt():
+        return '&_rticket=%d' % int(time.time() * 1000)
     base = ('https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/'
             '?device_platform=android&aid=473824')
     probes = [
-        ('A1', base + '&_rticket=1797099999000', ua),
-        ('A2', base + '&_rticket=1797099999000', ua),
-        ('B1', base + '&_rticket=1797099999000&probe_extra=1', ua),
+        ('A1', base + rt(), ua),
+        ('A2', base + rt(), ua),
+        ('B1', base + rt() + '&probe_extra=1', ua),
         ('C1', 'https://api16-normal-c-useast2a.tiktokv.com/aweme/v2/feed/'
-               '?aid=473824&_rticket=1797099999000', ua),
+               '?aid=473824' + rt(), ua),
+        # second pass — exercises handle reuse + stability across the window
+        ('D1', base + rt(), ua),
+        ('D2', base + rt(), ua),
     ]
     t0 = time.time()
     w0 = time.time()
