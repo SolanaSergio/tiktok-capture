@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REDROID_IMG=redroid/redroid:11.0.0-latest
-NDK_IMG=redroid-ndk:11.0.0
+NDK_IMG=redroid-libndk:11.0.0
 NDK_COMMIT=9324a8914b649b885dad6f2bfd14a67e5d1520bf
 HOU_IMG=redroid-houdini:11.0.0
 HOU_COMMIT=0c149b1e14d7bfd4b2af261afc6f2e80517dbd98
