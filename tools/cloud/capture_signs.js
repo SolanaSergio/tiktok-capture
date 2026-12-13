@@ -161,9 +161,10 @@ function doHook() {
       Java.use('java.lang.String').class,
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
+    var jurl = url === null ? null : Java.use('java.lang.String').$new(url);
     var args = Java.array('java.lang.Object', [
       JInt.valueOf(String(op)), JInt.valueOf('0'),
-      JLong.valueOf(String(handle)), url, hdrArr]);
+      JLong.valueOf(String(handle)), jurl, hdrArr]);
     tried.push('refl');
     return m.invoke(null, args);
   }
