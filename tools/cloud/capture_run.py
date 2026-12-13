@@ -210,12 +210,17 @@ def main():
 
         oracle_ready = [False]
         ka_seen = [0]
+        memdump_done = [False]
         nat_sign = [None]  # first natural 0x3000001 call: (url, hdr_list, ret)
         def on_msg(m, d):
             if m['type'] == 'send':
                 p = m['payload']
                 if isinstance(p, dict) and p.get('msg') == 'oracle ready':
                     oracle_ready[0] = True
+                if (isinstance(p, dict) and p.get('ev') == 'memdump'
+                        and (p.get('msg') == 'done'
+                             or str(p.get('msg', '')).startswith('failed'))):
+                    memdump_done[0] = True
                 if isinstance(p, dict) and p.get('ev') == 'ka':
                     ka_seen[0] += 1
                     # stash a natural sign call for oracle replay
@@ -368,6 +373,16 @@ def main():
                                'natural_ret': nret, 'match': match})
             print(line[:2000], flush=True)
             f.write(line + '\n')
+        # hold teardown until the guest-memory dump lands (ctx bucket is
+        # sent first; only the early cycles need the full dump)
+        if cycle <= 2 and not getattr(sess, 'is_detached', False):
+            w = time.time()
+            while not memdump_done[0] and time.time() - w < 25:
+                if getattr(sess, 'is_detached', False):
+                    break
+                time.sleep(0.3)
+            print('[+] memdump ' +
+                  ('done' if memdump_done[0] else 'timed out'), flush=True)
         # teardown — the next iteration force-stops and re-spawns anyway
         run_with_timeout(sess.detach, 10)
         dc(f'am force-stop {PKG}')
