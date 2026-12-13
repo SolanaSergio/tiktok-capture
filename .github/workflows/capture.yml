@@ -79,12 +79,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           disable-animations: true
           disable-linux-hw-accel: false
-          script: |
-            cd tools/cloud
-            bash provision_avd.sh
-            rm -f capture.jsonl
-            DC=adb python3 capture_run.py "${{ inputs.duration }}" || true
-            wc -l capture.jsonl || true
+          # the action runs each line as its own `sh -c` — keep it one line
+          # so cd persists into the capture call
+          script: bash tools/cloud/provision_avd.sh && cd tools/cloud && rm -f capture.jsonl && (DC=adb python3 capture_run.py "${{ inputs.duration }}" || true); wc -l tools/cloud/capture.jsonl || true
 
       - name: upload capture artifact
         uses: actions/upload-artifact@v4
