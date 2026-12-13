@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-# capture_run.py — launch TikTok inside the redroid container (via docker exec,
-# no adb), wait for the process, attach Frida over the mapped 27042 port,
-# collect JSONL.
-# usage: capture_run.py [seconds]
-import frida, json, sys, time, subprocess
+# capture_run.py — launch TikTok on the device, wait for the process, attach
+# Frida over the forwarded 27042 port, collect JSONL.
+# Device commands: `docker exec` into the redroid container by default, or
+# `adb shell` when DC=adb (Android-emulator backend).
+# usage: DC=adb|docker capture_run.py [seconds]
+import frida, json, sys, time, subprocess, os
 
 PKG = 'com.ss.android.ugc.tiktok.pro'
 OUT = 'capture.jsonl'
 DURATION = int(sys.argv[1]) if len(sys.argv) > 1 else 480
 CONTAINER = 'redroid'
+DC_MODE = os.environ.get('DC', 'docker')
 
 def dc(cmd, tries=3, cap=60):
-    """docker exec into the container; returns stdout ('' on failure)."""
-    args = ['docker', 'exec', '-e', 'PATH=/system/bin:/system/xbin',
-            CONTAINER, 'sh', '-c', cmd]
+    """run cmd on-device; returns stdout ('' on failure)."""
+    if DC_MODE == 'adb':
+        args = ['adb', 'shell', cmd]
+    else:
+        args = ['docker', 'exec', '-e', 'PATH=/system/bin:/system/xbin',
+                CONTAINER, 'sh', '-c', cmd]
     for _ in range(tries):
         try:
             return subprocess.run(args, capture_output=True, text=True,

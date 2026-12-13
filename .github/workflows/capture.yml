@@ -2,6 +2,14 @@ name: tiktok-sign-capture
 on:
   workflow_dispatch:
     inputs:
+      backend:
+        description: 'device backend: avd (official emulator, real houdini) or redroid (container + libndk)'
+        default: 'avd'
+        required: false
+      api_level:
+        description: 'AVD api-level (avd backend only; try 29/27 if abilist lacks armeabi-v7a)'
+        default: '30'
+        required: false
       duration:
         description: 'capture seconds'
         default: '480'
@@ -29,18 +37,40 @@ jobs:
           tar xf /tmp/apk.tar -C tools/cloud/apk --strip-components=1
           ls -la tools/cloud/apk tools/cloud/apk/splits
 
+      # ---------- redroid backend ----------
       - name: provision image
+        if: inputs.backend == 'redroid'
         run: bash tools/cloud/provision_image.sh
 
       - name: provision device + frida
+        if: inputs.backend == 'redroid'
         run: bash tools/cloud/provision_device.sh
 
-      - name: capture signing calls
+      - name: capture signing calls (redroid)
+        if: inputs.backend == 'redroid'
         run: |
           cd tools/cloud
           rm -f capture.jsonl
-          python3 capture_run.py "${{ github.event.inputs.duration }}" || true
+          python3 capture_run.py "${{ inputs.duration }}" || true
           wc -l capture.jsonl || true
+
+      # ---------- avd backend ----------
+      - name: enable KVM + boot emulator + capture
+        if: inputs.backend == 'avd'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            cd tools/cloud
+            bash provision_avd.sh
+            rm -f capture.jsonl
+            DC=adb python3 capture_run.py "${{ inputs.duration }}" || true
+            wc -l capture.jsonl || true
 
       - name: upload capture artifact
         uses: actions/upload-artifact@v4
@@ -50,6 +80,6 @@ jobs:
           if-no-files-found: warn
 
       - name: interactive debug session
-        if: github.event.inputs.tmate == 'true'
+        if: inputs.tmate == 'true'
         uses: mxschmitt/action-tmate@v3
         timeout-minutes: 30
