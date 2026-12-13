@@ -243,7 +243,7 @@ function doHook() {
       for (var i = 0; i < ranges.length; i++) {
         var r = ranges[i];
         if (r.file && r.file.path &&
-            r.file.path.indexOf('metasec') >= 0 && r.base.and(0xfff).isZero()) {
+            r.file.path.indexOf('metasec') >= 0 && r.base.and(0xfff).isNull()) {
           try {
             var h = new Uint8Array(r.base.readByteArray(0x14));
             if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c && h[3] === 0x46) {
@@ -256,7 +256,7 @@ function doHook() {
         // fallback: ARM ELF at a range start containing 'metasec' text
         for (var i = 0; i < ranges.length; i++) {
           var r = ranges[i];
-          if (r.size < 0x40000 || !r.base.and(0xfff).isZero()) continue;
+          if (r.size < 0x40000 || !r.base.and(0xfff).isNull()) continue;
           try {
             var h = new Uint8Array(r.base.readByteArray(0x40));
             if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c &&
