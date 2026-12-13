@@ -229,40 +229,36 @@ def main():
         # release the debugger-gated app — hooks are already live
         dc('am clear-debug-app')
         print('[+] released debug-gated app', flush=True)
-    # liveness: spawn can yield a wrong-ABI (64-bit) process where the ARM libs
-    # never load — if no k.a traffic within 8s, relaunch debug-gated (app
-    # suspended in attach_vm, correct ABI guaranteed) and re-attach
+    # liveness: if no k.a traffic within 25s the process is stalled/wrong —
+    # dump its state, force-stop, then relaunch + re-attach naturally
     t_l = time.time()
-    while ka_seen[0] == 0 and time.time() - t_l < 8:
+    while ka_seen[0] == 0 and time.time() - t_l < 25:
         if getattr(sess, 'is_detached', False):
             break
-        time.sleep(0.2)
+        time.sleep(0.5)
     if ka_seen[0] == 0 and sess is not None:
-        print('[!] no k.a traffic — relaunch debug-gated + attach', flush=True)
+        print('[!] no k.a traffic after 25s — proc state:', flush=True)
+        print(dc(f'cat /proc/{pid}/status 2>/dev/null | head -8'), flush=True)
+        print(dc(f'cat /proc/{pid}/wchan 2>/dev/null'), flush=True)
+        print(dc('logcat -d -t 300 | grep -iE "tiktok|aweme|metasec|DEBUG|signal" | tail -30', cap=60), flush=True)
         run_with_timeout(sess.detach, 10)
         dc(f'am force-stop {PKG}')
-        dc(f'am set-debug-app -w {PKG}')
-        before = proc_pids()
         if comp:
             dc(f'am start -n {comp}')
         sess = None
-        for attempt in range(40):
-            pid = new_app_pid(before)
-            if pid is None:
-                if attempt and attempt % 10 == 0 and comp:
+        for attempt in range(30):
+            pid = wait_pid(PKG, timeout=25)
+            if not pid:
+                if comp:
                     dc(f'am start -n {comp}')
-                time.sleep(2)
                 continue
+            print(f'[+] pid {pid} — re-attach attempt {attempt}', flush=True)
             for dev in devs:
                 ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                 if ok:
                     sess = r
                     break
                 print(f'   re-attach: {str(r)[:60]}', flush=True)
-            if not sess:
-                before.add(pid)
-                time.sleep(1)
-                continue
             if sess:
                 print(f'[+] re-attached to live pid {pid}', flush=True)
                 script = sess.create_script(
@@ -273,7 +269,6 @@ def main():
                     print(f'[!] re-attach script.load: {r}', flush=True)
                     sess = None
                     continue
-                dc('am clear-debug-app')
                 break
             time.sleep(1)
         if sess is None:
