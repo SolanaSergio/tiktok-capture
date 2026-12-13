@@ -157,7 +157,7 @@ function doHook() {
     var JInt = Java.use('java.lang.Integer');
     var JLong = Java.use('java.lang.Long');
     var m = kk.class.getDeclaredMethod('a', Java.array('java.lang.Class', [
-      JInt.TYPE, JInt.TYPE, JLong.TYPE,
+      JInt.TYPE.value, JInt.TYPE.value, JLong.TYPE.value,
       Java.use('java.lang.String').class,
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
