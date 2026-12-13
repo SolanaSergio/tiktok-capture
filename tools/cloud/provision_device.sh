@@ -7,7 +7,7 @@
 # properties (build.prop edits lose to cmdline args anyway).
 set -euo pipefail
 cd "$(dirname "$0")"
-NDK_IMG=redroid-ndk:11.0.0
+NDK_IMG=redroid-houdini:11.0.0
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
@@ -30,10 +30,10 @@ docker run -d --name "$CONTAINER" --privileged \
   ro.dalvik.vm.isa.arm=x86 \
   ro.dalvik.vm.isa.arm64=x86_64 \
   ro.enable.native.bridge.exec=1 \
+  ro.enable.native.bridge.exec64=1 \
   ro.vendor.enable.native.bridge.exec=1 \
   ro.vendor.enable.native.bridge.exec64=1 \
-  ro.dalvik.vm.native.bridge=libndk_translation.so \
-  ro.ndk_translation.version=0.2.3 \
+  ro.dalvik.vm.native.bridge=libhoudini.so \
   androidboot.redroid_width=720 \
   androidboot.redroid_height=1280 \
   androidboot.redroid_dpi=320 \

@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REDROID_IMG=redroid/redroid:11.0.0-latest
-NDK_IMG=redroid-ndk:11.0.0
-NDK_COMMIT=9324a8914b649b885dad6f2bfd14a67e5d1520bf
+HOU_IMG=redroid-houdini:11.0.0
+HOU_COMMIT=0c149b1e14d7bfd4b2af261afc6f2e80517dbd98
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo
 
 echo "== [1/7] packages =="
@@ -30,38 +30,29 @@ ls /dev/binder* /dev/binderfs/ 2>/dev/null || echo "!! binder device missing"
 echo "== [3/7] redroid image =="
 timeout 600 docker pull "$REDROID_IMG" || timeout 600 $SUDO docker pull "$REDROID_IMG"
 
-echo "== [4/7] ARM translation (libndk @ $NDK_COMMIT) =="
-if ! docker image inspect "$NDK_IMG" >/dev/null 2>&1; then
-  rm -rf /tmp/ndk && mkdir -p /tmp/ndk
-  curl -fL --retry 3 --connect-timeout 20 --max-time 300 -o /tmp/ndk/ndk.zip \
-    "https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/${NDK_COMMIT}.zip"
-  unzip -q /tmp/ndk/ndk.zip -d /tmp/ndk/x
-  SRC=$(find /tmp/ndk/x -maxdepth 2 -type d -name 'prebuilts' | head -1)
-  echo "   libndk src: $SRC"
+echo "== [4/7] ARM translation (Intel houdini 14.0.0 / GPC @ $HOU_COMMIT) =="
+# libndk's JNI trampoline coverage killed the app (unproxied calls, stack
+# CHECKs, guest SEGVs) on BOTH the redroid prebuilt AND Google's AVD build —
+# same translator everywhere. Houdini is different code: Intel's production
+# translator (this build pulled from Google Play Games for PC). prebuilts/*
+# overlays onto /system/*; JNI path needs only libhoudini.so as the
+# native bridge — binfmt entries are for ARM executables, unused here.
+if ! docker image inspect "$HOU_IMG" >/dev/null 2>&1; then
+  rm -rf /tmp/hou && mkdir -p /tmp/hou
+  curl -fL --retry 3 --connect-timeout 20 --max-time 600 -o /tmp/hou/hou.zip \
+    "https://github.com/rote66/vendor_intel_proprietary_houdini/archive/${HOU_COMMIT}.zip"
+  unzip -q /tmp/hou/hou.zip -d /tmp/hou/x
+  SRC=$(find /tmp/hou/x -maxdepth 2 -type d -name 'prebuilts' | head -1)
+  echo "   houdini src: $SRC"
+  ls "$SRC/lib/libhoudini.so" "$SRC/lib64/libhoudini.so" "$SRC/bin/houdini" || true
   chmod -R +x "$SRC"
 
-  # patch DoBadTrampoline -> return 0 (was: log_assert+int3 abort).
-  # ARM code calling an unproxied JNI fn (ubidi_openSized_66 / ICU) was
-  # killing the app ~40s in. Pinned commit => fixed file offset 0xe4550.
-  python3 - "$SRC/lib/libndk_translation.so" <<'PY'
-import sys
-f = sys.argv[1]
-d = bytearray(open(f, 'rb').read())
-OFF = 0xe4550
-want = bytes.fromhex('5589e5535683e4f08b4d08e800000000')
-if d[OFF:OFF+len(want)] != want:
-    sys.exit(f'!! DoBadTrampoline prologue mismatch at {hex(OFF)} — skip patch')
-d[OFF:OFF+6] = bytes.fromhex('b800a02800c3')  # mov eax,0x28a000; ret
-open(f, 'wb').write(d)
-print(f'   patched DoBadTrampoline @ {hex(OFF)} -> ret dummy .bss ptr')
-PY
-
-  docker create --name ndktmp "$REDROID_IMG"
-  docker cp "$SRC/." ndktmp:/system/
-  docker commit ndktmp "$NDK_IMG" >/dev/null
-  docker rm ndktmp >/dev/null
-  echo "   derived image $NDK_IMG built"
+  docker create --name houtmp "$REDROID_IMG"
+  docker cp "$SRC/." houtmp:/system/
+  docker commit houtmp "$HOU_IMG" >/dev/null
+  docker rm houtmp >/dev/null
+  echo "   derived image $HOU_IMG built"
 else
-  echo "   $NDK_IMG already exists"
+  echo "   $HOU_IMG already exists"
 fi
 echo "== image phase done =="
