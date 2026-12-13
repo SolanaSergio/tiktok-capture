@@ -225,6 +225,10 @@ def main():
     if spawned_dev is not None:
         spawned_dev.resume(pid)
         print('[+] resumed spawned app', flush=True)
+        # spawn lands as a "pre-top-activity" proc — nudge AMS to actually bind
+        # it, else main() parks forever in futex_do_wait
+        if comp:
+            dc(f'am start -n {comp}')
     else:
         # release the debugger-gated app — hooks are already live
         dc('am clear-debug-app')
