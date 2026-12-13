@@ -233,18 +233,25 @@ def main():
         # release the debugger-gated app — hooks are already live
         dc('am clear-debug-app')
         print('[+] released debug-gated app', flush=True)
-    # liveness: if no k.a traffic within 25s the process is stalled/wrong —
-    # dump its state, force-stop, then relaunch + re-attach naturally
+    # liveness: if no k.a traffic within 90s the process is stalled/wrong —
+    # dump its state + Java stacks (kill -3 -> logcat), then relaunch+attach
     t_l = time.time()
-    while ka_seen[0] == 0 and time.time() - t_l < 25:
+    dumped = False
+    while ka_seen[0] == 0 and time.time() - t_l < 90:
         if getattr(sess, 'is_detached', False):
             break
+        if not dumped and time.time() - t_l > 25:
+            dumped = True
+            dc(f'kill -3 {pid}')  # dumps Java thread stacks to logcat
+            print('[!] no k.a after 25s — proc state:', flush=True)
+            print(dc(f'cat /proc/{pid}/status | head -8'), flush=True)
+            print(dc(f'cat /proc/{pid}/wchan'), flush=True)
         time.sleep(0.5)
+    if dumped:
+        print('--- kill -3 java stacks ---', flush=True)
+        print(dc('logcat -d | grep -E "tid=1 |held mutexes|waiting to lock|utex-|Futex|at (java|com|dalvik)|Bad monitor|blocked on" | head -60', cap=90), flush=True)
     if ka_seen[0] == 0 and sess is not None:
-        print('[!] no k.a traffic after 25s — proc state:', flush=True)
-        print(dc(f'cat /proc/{pid}/status 2>/dev/null | head -8'), flush=True)
-        print(dc(f'cat /proc/{pid}/wchan 2>/dev/null'), flush=True)
-        print(dc('logcat -d -t 300 | grep -iE "tiktok|aweme|metasec|DEBUG|signal" | tail -30', cap=60), flush=True)
+        print('[!] no k.a traffic after 90s — relaunching', flush=True)
         run_with_timeout(sess.detach, 10)
         dc(f'am force-stop {PKG}')
         if comp:
