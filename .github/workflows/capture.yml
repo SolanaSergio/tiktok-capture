@@ -3,8 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: 'device backend: avd (official emulator, real houdini) or redroid (container + libndk)'
-        default: 'avd'
+        description: 'device backend: avd (official emulator) or redroid (container)'
+        default: 'redroid'
+        required: false
+      translator:
+        description: 'redroid backend only: libndk (patched) or houdini'
+        default: 'libndk'
         required: false
       api_level:
         description: 'AVD api-level (avd backend only; try 29/27 if abilist lacks armeabi-v7a)'
@@ -44,6 +48,8 @@ jobs:
 
       - name: provision device + frida
         if: inputs.backend == 'redroid'
+        env:
+          TRANSLATOR: ${{ inputs.translator }}
         run: bash tools/cloud/provision_device.sh
 
       - name: capture signing calls (redroid)

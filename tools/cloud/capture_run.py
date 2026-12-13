@@ -70,9 +70,8 @@ def launch_headless():
 
 def main():
     dc(f'am force-stop {PKG}')
-    # no network -> no feed content -> no Lynx card render -> avoids the
-    # lynx-card-servi SEGV path; signing is purely local compute anyway
-    dc('svc data disable; svc wifi disable')
+    # network stays ON — every app .so except libmetasec_ov.so is delivered
+    # by zoin post-install; killing it guarantees the lynx null-deref crash
     comp = resolve_launcher(PKG)
     print(f'[+] launcher component: {comp}', flush=True)
     headless = launch_headless()

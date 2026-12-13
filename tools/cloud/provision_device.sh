@@ -7,7 +7,9 @@
 # properties (build.prop edits lose to cmdline args anyway).
 set -euo pipefail
 cd "$(dirname "$0")"
-NDK_IMG=redroid-houdini:11.0.0
+TRANSLATOR=${TRANSLATOR:-libndk}
+NDK_IMG=redroid-$TRANSLATOR:11.0.0
+[ "$TRANSLATOR" = houdini ] && NB=libhoudini.so || NB=libndk_translation.so
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
@@ -33,7 +35,7 @@ docker run -d --name "$CONTAINER" --privileged \
   ro.enable.native.bridge.exec64=1 \
   ro.vendor.enable.native.bridge.exec=1 \
   ro.vendor.enable.native.bridge.exec64=1 \
-  ro.dalvik.vm.native.bridge=libhoudini.so \
+  ro.dalvik.vm.native.bridge=$NB \
   androidboot.redroid_width=720 \
   androidboot.redroid_height=1280 \
   androidboot.redroid_dpi=320 \
@@ -85,10 +87,15 @@ else
   echo "   no ./apk dir"
 fi
 
-echo "== warm-up launch (dexopt) =="
+echo "== warm-up launch (dexopt + zoin lib download) =="
+# Only libmetasec_ov.so ships in the APK — zoin downloads the rest of the
+# app's .so set on first launch. Watch the extracted dir fill up.
 dc "monkey -p $PKG 1"
-sleep 150
-dc "pidof $PKG"
+for i in $(seq 1 10); do
+  sleep 20
+  ZDIR=/data/user/0/$PKG/files/zoin
+  echo "   t+$((i*20))s pid=$(dc "pidof $PKG" | tr -d '\r') zoin: $(dc "find $ZDIR -name '*.so' 2>/dev/null | wc -l" | tr -d '\r') libs / $(dc "du -sm $ZDIR 2>/dev/null | cut -f1" | tr -d '\r')MB"
+done
 
 echo "== [7/7] frida =="
 for ARCH in x86_64 x86; do
