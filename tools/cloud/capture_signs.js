@@ -179,13 +179,22 @@ function doHook() {
         }
         if (hObj === null) { err = 'no handle yet [' + tried.join('|') + ']'; return; }
         // arg5 MUST be a real array — native calls GetArrayLength(arg5)
-        // unconditionally and NULL -> fatal JNI abort. Empty String[0] is safe.
-        var attempts = [Java.cast(Java.array('java.lang.String', []),
-                                  Java.use('java.lang.Object'))];
+        // unconditionally and NULL -> fatal JNI abort. Java.array() on an
+        // empty array yields no real jobject ("expected a pointer" when
+        // stored into Object[]) — reflect.Array.newInstance always does.
+        var RA = Java.use('java.lang.reflect.Array');
+        var JStr = Java.use('java.lang.String');
+        var attempts = [];
         try {
-          var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
-          attempts.push(Java.cast(hdrArr, Java.use('java.lang.Object')));
-        } catch (e2) { tried.push('hdrcast:' + String(e2).slice(0, 50)); }
+          attempts.push(RA.newInstance(JStr.class, 0));
+        } catch (e0) { tried.push('emptyarr:' + String(e0).slice(0, 50)); }
+        try {
+          var pairs = JSON.parse(hdrsJson);
+          var hdrArr = RA.newInstance(JStr.class, pairs.length);
+          for (var hi = 0; hi < pairs.length; hi++)
+            RA.set(hdrArr, hi, JStr.$new(pairs[hi]));
+          attempts.push(hdrArr);
+        } catch (e2) { tried.push('hdrarr:' + String(e2).slice(0, 50)); }
         var ret = null, lastErr = null;
         for (var i = 0; i < attempts.length; i++) {
           try { ret = callKA(0x3000001, hObj, url, attempts[i], tried); break; }
