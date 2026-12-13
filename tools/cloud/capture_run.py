@@ -149,11 +149,14 @@ def main():
     f = open(OUT, 'a', buffering=1)
 
     oracle_ready = [False]
+    ka_seen = [0]
     def on_msg(m, d):
         if m['type'] == 'send':
             p = m['payload']
             if isinstance(p, dict) and p.get('msg') == 'oracle ready':
                 oracle_ready[0] = True
+            if isinstance(p, dict) and p.get('ev') == 'ka':
+                ka_seen[0] += 1
             line = json.dumps(p)
             print(line[:300], flush=True)
             f.write(line + '\n')
@@ -166,6 +169,47 @@ def main():
     if spawned_dev is not None:
         spawned_dev.resume(pid)
         print('[+] resumed spawned app', flush=True)
+        # spawn can yield a wrong-ABI (64-bit) process where the ARM libs never
+        # load — if no k.a traffic within 8s, force-stop and attach to a
+        # naturally launched instance instead (correct zygote every time)
+        t_l = time.time()
+        while ka_seen[0] == 0 and time.time() - t_l < 8:
+            if getattr(sess, 'is_detached', False):
+                break
+            time.sleep(0.2)
+        if ka_seen[0] == 0:
+            print('[!] no k.a traffic after spawn — natural launch + attach', flush=True)
+            try:
+                sess.detach()
+            except Exception:
+                pass
+            dc(f'am force-stop {PKG}')
+            if comp:
+                dc(f'am start -n {comp}')
+            sess = None
+            for attempt in range(15):
+                pid = wait_pid(PKG, timeout=20)
+                if not pid:
+                    if comp:
+                        dc(f'am start -n {comp}')
+                    continue
+                for dev in devs:
+                    try:
+                        sess = dev.attach(pid)
+                        break
+                    except Exception as e:
+                        print(f'   re-attach {type(e).__name__}: {str(e)[:60]}',
+                              flush=True)
+                if sess:
+                    print(f'[+] re-attached to live pid {pid}', flush=True)
+                    script = sess.create_script(
+                        open('capture_signs.js').read())
+                    script.on('message', on_msg)
+                    script.load()
+                    break
+                time.sleep(1)
+            if sess is None:
+                print('[!] re-attach failed', flush=True)
     print(f'[+] capturing for {DURATION}s', flush=True)
 
     # on-demand oracle probes — controlled matrix:
