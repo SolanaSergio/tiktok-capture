@@ -57,7 +57,7 @@ jobs:
         run: |
           cd tools/cloud
           rm -f capture.jsonl
-          python3 capture_run.py "${{ inputs.duration }}" || true
+          timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) python3 capture_run.py "${{ inputs.duration }}" || true
           wc -l capture.jsonl || true
 
       # ---------- avd backend ----------

@@ -27,6 +27,21 @@ def dc(cmd, tries=3, cap=60):
             time.sleep(3)
     return ''
 
+def run_with_timeout(fn, secs):
+    """run fn() in a daemon thread; returns (ok, result-or-exception)."""
+    box = {}
+    def _w():
+        try:
+            box['r'] = fn()
+        except Exception as e:
+            box['e'] = e
+    t = threading.Thread(target=_w, daemon=True)
+    t.start()
+    t.join(secs)
+    if t.is_alive():
+        return False, 'timeout'
+    return ('e' not in box), box.get('r', box.get('e'))
+
 def wait_pid(pkg, timeout=420):
     # pidof matches 15-char-truncated comm -> also hits <pkg>:web children;
     # match the full cmdline instead
@@ -108,7 +123,10 @@ def main():
         for dev in devs:
             try:
                 pid = dev.spawn([PKG])
-                sess = dev.attach(pid)
+                ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
+                if not ok:
+                    raise RuntimeError('attach timeout/fail: %s' % r)
+                sess = r
                 spawned_dev = dev
                 print(f'[+] spawned pid {pid} via {dev} — agent in before launch',
                       flush=True)
@@ -133,11 +151,11 @@ def main():
                 continue
             print(f'[+] pid {pid} — attach attempt {attempt}', flush=True)
             for dev in devs:
-                try:
-                    sess = dev.attach(pid)
+                ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
+                if ok:
+                    sess = r
                     break
-                except Exception as e:
-                    print(f'   {type(e).__name__}: {str(e)[:80]}', flush=True)
+                print(f'   attach: {str(r)[:80]}', flush=True)
             if sess:
                 break
             time.sleep(1)
@@ -172,7 +190,10 @@ def main():
             f.write(json.dumps({'ev': 'error', 'desc': m.get('description')}) + '\n')
 
     script.on('message', on_msg)
-    script.load()
+    ok, r = run_with_timeout(script.load, 40)
+    if not ok:
+        print(f'[!] script.load blocked/failed: {r} — giving up', flush=True)
+        sys.exit(1)
     if spawned_dev is not None:
         spawned_dev.resume(pid)
         print('[+] resumed spawned app', flush=True)
@@ -206,18 +227,21 @@ def main():
                     dc(f'am start -n {comp}')
                 continue
             for dev in devs:
-                try:
-                    sess = dev.attach(pid)
+                ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
+                if ok:
+                    sess = r
                     break
-                except Exception as e:
-                    print(f'   re-attach {type(e).__name__}: {str(e)[:60]}',
-                          flush=True)
+                print(f'   re-attach: {str(r)[:60]}', flush=True)
             if sess:
                 print(f'[+] re-attached to live pid {pid}', flush=True)
                 script = sess.create_script(
                     open('capture_signs.js').read())
                 script.on('message', on_msg)
-                script.load()
+                ok, r = run_with_timeout(script.load, 40)
+                if not ok:
+                    print(f'[!] re-attach script.load: {r}', flush=True)
+                    sess = None
+                    continue
                 dc('am clear-debug-app')
                 break
             time.sleep(1)
