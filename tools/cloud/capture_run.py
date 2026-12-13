@@ -140,6 +140,12 @@ def main():
         for dev in devs:
             try:
                 pid = dev.spawn([PKG])
+                exe = dc(f'readlink /proc/{pid}/exe')
+                print(f'   spawned pid {pid} exe={exe}', flush=True)
+                if 'app_process64' in exe:
+                    print('   wrong ABI (64-bit) — killing', flush=True)
+                    dc(f'am force-stop {PKG}')
+                    continue
                 ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                 if not ok:
                     raise RuntimeError('attach timeout/fail: %s' % r)
@@ -233,10 +239,7 @@ def main():
         time.sleep(0.2)
     if ka_seen[0] == 0 and sess is not None:
         print('[!] no k.a traffic — relaunch debug-gated + attach', flush=True)
-        try:
-            sess.detach()
-        except Exception:
-            pass
+        run_with_timeout(sess.detach, 10)
         dc(f'am force-stop {PKG}')
         dc(f'am set-debug-app -w {PKG}')
         before = proc_pids()
