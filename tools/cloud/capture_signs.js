@@ -41,6 +41,25 @@ function desc(o) {
 }
 
 Java.perform(function () {
+  // crash-vector suppression: every app .so except libmetasec_ov.so is
+  // zoin-delivered; until the download lands, lynx/krypton service threads
+  // deref a null native handle and kill the process ~1.5s in. Stopping
+  // Thread.start for those names keeps the metasec path alive — the
+  // runnable never runs under any translator.
+  try {
+    var T = Java.use('java.lang.Thread');
+    T.start.implementation = function () {
+      var n = this.getName();
+      if (n && /lynx|skity|krypton|clay|animax/i.test(n)) {
+        send({ ev: 'hook', msg: 'suppressed thread ' + n });
+        return;
+      }
+      return this.start();
+    };
+  } catch (e) {
+    send({ ev: 'hook', msg: 'thread-suppress hook failed: ' + e });
+  }
+
   // metasec classes load during splash — poll until available instead of
   // dying on a too-early attach
   function tryHook(tries) {

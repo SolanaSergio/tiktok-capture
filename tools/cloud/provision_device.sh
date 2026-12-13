@@ -89,12 +89,14 @@ fi
 
 echo "== warm-up launch (dexopt + zoin lib download) =="
 # Only libmetasec_ov.so ships in the APK — zoin downloads the rest of the
-# app's .so set on first launch. Watch the extracted dir fill up.
-dc "monkey -p $PKG 1"
+# app's .so set on first launch. The app crashes fast without libs, so
+# RELAUNCH on every poll — each launch gives the downloader another window.
+ZDIR=/data/user/0/$PKG/files/zoin
 for i in $(seq 1 10); do
+  PID=$(dc "pidof $PKG" | tr -d '\r')
+  [ -z "$PID" ] && dc "monkey -p $PKG 1" >/dev/null
   sleep 20
-  ZDIR=/data/user/0/$PKG/files/zoin
-  echo "   t+$((i*20))s pid=$(dc "pidof $PKG" | tr -d '\r') zoin: $(dc "find $ZDIR -name '*.so' 2>/dev/null | wc -l" | tr -d '\r') libs / $(dc "du -sm $ZDIR 2>/dev/null | cut -f1" | tr -d '\r')MB"
+  echo "   t+$((i*20))s pid=${PID:-dead} zoin: $(dc "find $ZDIR -name '*.so' 2>/dev/null | wc -l" | tr -d '\r') libs / $(dc "du -sm $ZDIR 2>/dev/null | cut -f1" | tr -d '\r')MB"
 done
 
 echo "== [7/7] frida =="
