@@ -48,9 +48,16 @@ Java.perform(function () {
   // runnable never runs under any translator.
   try {
     var T = Java.use('java.lang.Thread');
+    var BAD = /lynx|skity|krypton|clay|animax|ttvesdk|effect/i;
+    var doomed = {};
+    T.setName.implementation = function (n) {
+      var r = this.setName(n);
+      if (n && BAD.test(n)) doomed[this.getId()] = 1;
+      return r;
+    };
     T.start.implementation = function () {
       var n = this.getName();
-      if (n && /lynx|skity|krypton|clay|animax/i.test(n)) {
+      if ((n && BAD.test(n)) || doomed[this.getId()]) {
         send({ ev: 'hook', msg: 'suppressed thread ' + n });
         return;
       }
@@ -134,23 +141,35 @@ function doHook() {
 
   // ---- signing oracle: mint handle + call k.a(0x3000001) on demand ----
   var lastHandle = null;
+  // java.lang.Long object -> primitive long (JS number). The captured handle
+  // arrives boxed; frida won't coerce a Long into a `long` param.
+  function toNum(v) {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'number') return v;
+    try { var n = v.longValue(); return typeof n === 'number' ? n : toNum(n); } catch (e) {}
+    try { var p = parseInt(String(v), 10); return isNaN(p) ? null : p; } catch (e) {}
+    return null;
+  }
   rpc.exports.sign = function (url, hdrsJson) {
-    var result = null, err = null;
+    var result = null, err = null, tried = 'h=' + typeof lastHandle;
     Java.perform(function () {
       try {
         var kk = Java.use('ms.bd.o.k');
-        if (lastHandle === null) {
+        var lh = toNum(lastHandle);
+        if (lh === null) {
           var m = kk.a(0x4000002, 0, 0, '473824', null);
-          lastHandle = (m && m.longValue) ? m.longValue() : m;
+          lastHandle = m;
+          lh = toNum(m);
+          tried += '|mint->' + typeof lh;
         }
-        if (lastHandle === null) { err = 'no handle (native not ready)'; return; }
+        if (lh === null) { err = 'no usable handle (' + tried + ')'; return; }
         var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
-        var ret = kk.a(0x3000001, 0, lastHandle, url, hdrArr);
+        var ret = kk.a(0x3000001, 0, lh, url, hdrArr);
         var RA = Java.use('java.lang.reflect.Array');
         var n = RA.getLength(ret), out = [];
         for (var i = 0; i < n; i++) out.push(String(RA.get(ret, i)));
-        result = { handle: String(lastHandle), headers: out };
-      } catch (e) { err = String(e); }
+        result = { handle: String(lh), headers: out };
+      } catch (e) { err = String(e) + ' [' + tried + ']'; }
     });
     if (err) return { error: err };
     return result;
