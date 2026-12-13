@@ -117,8 +117,15 @@ def main():
                 print(f'   spawn failed: {type(e).__name__}: {str(e)[:80]}',
                       flush=True)
     if sess is None:
+        # debugger-gate the launch: -w suspends the app in attach_vm until a
+        # debugger arrives, giving an unlimited attach window (userdebug builds
+        # allow this for any package); clear-debug-app resumes it afterwards
+        dc(f'am force-stop {PKG}')
+        dc(f'am set-debug-app -w {PKG}')
+        if comp:
+            dc(f'am start -n {comp}')
         for attempt in range(12):
-            pid = wait_pid(PKG, timeout=20)
+            pid = wait_pid(PKG, timeout=25)
             if not pid:
                 print('   app gone — relaunching', flush=True)
                 if comp:
@@ -169,6 +176,10 @@ def main():
     if spawned_dev is not None:
         spawned_dev.resume(pid)
         print('[+] resumed spawned app', flush=True)
+    else:
+        # release the debugger-gated app — hooks are already live
+        dc('am clear-debug-app')
+        print('[+] released debug-gated app', flush=True)
         # spawn can yield a wrong-ABI (64-bit) process where the ARM libs never
         # load — if no k.a traffic within 8s, force-stop and attach to a
         # naturally launched instance instead (correct zygote every time)
