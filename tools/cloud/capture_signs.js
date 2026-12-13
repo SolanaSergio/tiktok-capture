@@ -162,9 +162,13 @@ function doHook() {
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
     var jurl = url === null ? null : Java.use('java.lang.String').$new(url);
-    var args = Java.array('java.lang.Object', [
-      JInt.valueOf(String(op)), JInt.valueOf('0'),
-      JLong.valueOf(String(handle)), jurl, hdrArr]);
+    var RA = Java.use('java.lang.reflect.Array');
+    var args = RA.newInstance(Java.use('java.lang.Object').class, 5);
+    RA.set(args, 0, JInt.valueOf(String(op)));
+    RA.set(args, 1, JInt.valueOf('0'));
+    RA.set(args, 2, JLong.valueOf(String(handle)));
+    RA.set(args, 3, jurl);
+    RA.set(args, 4, hdrArr);
     tried.push('refl');
     return m.invoke(null, args);
   }
