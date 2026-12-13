@@ -55,12 +55,15 @@ jobs:
           wc -l capture.jsonl || true
 
       # ---------- avd backend ----------
-      - name: KVM diagnostics
+      - name: KVM diagnostics + access
         if: inputs.backend == 'avd'
         run: |
           ls -l /dev/kvm 2>&1 || true
           egrep -c '(vmx|svm)' /proc/cpuinfo || true
-          kvm-ok 2>/dev/null || true
+          # /dev/kvm is root:kvm rw only — runner user isn't in the group;
+          # open it so the emulator's accel check passes
+          sudo chmod 666 /dev/kvm || true
+          ls -l /dev/kvm 2>&1 || true
 
       - name: enable KVM + boot emulator + capture
         if: inputs.backend == 'avd'
