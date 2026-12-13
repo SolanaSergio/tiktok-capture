@@ -242,14 +242,12 @@ def main():
             break
         if not dumped and time.time() - t_l > 25:
             dumped = True
-            dc(f'kill -3 {pid}')  # dumps Java thread stacks to logcat
             print('[!] no k.a after 25s — proc state:', flush=True)
             print(dc(f'cat /proc/{pid}/status | head -8'), flush=True)
             print(dc(f'cat /proc/{pid}/wchan'), flush=True)
+            print('--- debuggerd backtrace ---', flush=True)
+            print(dc(f'debuggerd -b {pid} 2>/dev/null | head -120', cap=140), flush=True)
         time.sleep(0.5)
-    if dumped:
-        print('--- kill -3 java stacks ---', flush=True)
-        print(dc('logcat -d | grep -E "tid=1 |held mutexes|waiting to lock|utex-|Futex|at (java|com|dalvik)|Bad monitor|blocked on" | head -60', cap=90), flush=True)
     if ka_seen[0] == 0 and sess is not None:
         print('[!] no k.a traffic after 90s — relaunching', flush=True)
         run_with_timeout(sess.detach, 10)
