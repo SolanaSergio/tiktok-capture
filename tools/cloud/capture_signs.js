@@ -201,75 +201,13 @@ function doHook() {
     if (err) return { error: err };
     return result;
   };
-  // freeze 'lynx-card' threads on sight — they SEGV ~2s in under libndk
-  // (ICU bidi bad-trampoline path); SIGSTOP them before they render.
-  var frozen = {};
-  try {
-    var sc = new NativeFunction(
-      Module.getExportByName('libc.so', 'syscall'), 'int', ['int', 'int', 'int']);
-    setInterval(function () {
-      try {
-        Java.perform(function () {
-          Process.enumerateThreads().forEach(function (t) {
-            if (frozen[t.id]) return;
-            try {
-              var fr = Java.use('java.io.FileReader').$new(
-                '/proc/self/task/' + t.id + '/comm');
-              var ch = Java.array('char', [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
-              var n = fr.read(ch, 0, 16);
-              fr.close();
-              var name = '';
-              for (var i = 0; i < n; i++) name += ch[i];
-              if (name.indexOf('lynx-card') >= 0) {
-                frozen[t.id] = 1;
-                sc(238, t.id, 19);  // tkill(tid, SIGSTOP)
-                send({ ev: 'hook', msg: 'froze lynx thread ' + t.id });
-              }
-            } catch (e) {}
-          });
-        });
-      } catch (e) {}
-    }, 120);
-  } catch (e) {
-    send({ ev: 'hook', msg: 'thread-freeze setup failed: ' + e });
-  }
-
-  // native-level freezer: lynx-card-servi is a pthread — invisible to the
-  // Java Thread.start hook. SIGSTOP any thread matching the crash names the
-  // moment it self-names (prctl) and as a polling fallback.
-  var BADN = /lynx-card/i;
-  var frozen = {};
-  var myPid = Process.id;
-  var tgkill = null, gettid = null;
-  try {
-    tgkill = new NativeFunction(Module.getExportByName('libc.so', 'tgkill'),
-                                'int', ['int', 'int', 'int']);
-    gettid = new NativeFunction(Module.getExportByName('libc.so', 'gettid'),
-                                'int', []);
-  } catch (e) { send({ ev: 'hook', msg: 'native freezer syscalls: ' + e }); }
-  function freezeTid(tid, nm) {
-    if (tgkill === null || frozen[tid]) return;
-    tgkill(myPid, tid, 19 /* SIGSTOP */);
-    frozen[tid] = 1;
-    send({ ev: 'hook', msg: 'SIGSTOP ' + nm + ' tid=' + tid });
-  }
-  try {
-    Interceptor.attach(Module.getExportByName('libc.so', 'prctl'), {
-      onEnter: function (a) {
-        if (a[0].toInt32() === 15 /* PR_SET_NAME */) {
-          var n = a[1].readCString();
-          if (n && BADN.test(n)) freezeTid(gettid(), n);
-        }
-      }
-    });
-  } catch (e) { send({ ev: 'hook', msg: 'prctl hook: ' + e }); }
-  setInterval(function () {
-    try {
-      Process.enumerateThreads().forEach(function (t) {
-        if (t.name && BADN.test(t.name)) freezeTid(t.id, t.name);
-      });
-    } catch (e) {}
-  }, 60);
+  // NOTE: native interception (Interceptor.attach on libc fns like prctl,
+  // Process.enumerateThreads pollers) DEADLOCKS the spawned process — the
+  // app main thread enters a gum trampoline and parks on the agent's own
+  // mutex forever (debuggerd shows main inside frida-agent-32.so
+  // MutexLockWithTimeout). Java-level Thread.start/setName suppression
+  // above is the safe freeze — it never routes a real thread through the
+  // agent.
 
   // pre-mint once a ctx handle exists (natural traffic supplies it) so
   // oracle calls don't burn their window on the mint round-trip
