@@ -26,17 +26,9 @@ echo "== [5b/7] patch emulator libndk (DoBadTrampoline -> ret 0) =="
 # The AVD's ARM translation is Google's own libndk build — the same
 # unproxied-JNI trampoline abort class as the redroid prebuilt. Symbols are
 # present, so locate DoBadTrampoline via objdump rather than a fixed offset.
-# /system is a logical partition: disable verity, reboot, remount rw.
-adb disable-verity >/dev/null 2>&1 || true
-adb reboot
-adb wait-for-device
-for i in $(seq 1 60); do
-  [ "$(ad getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 5
-done
-adb root >/dev/null 2>&1 || true
-adb wait-for-device
-adb remount 2>&1 | tail -1
-adb pull /system/lib/libndk_translation.so /tmp/ndk32.so >/dev/null 2>&1
+# -writable-system makes /system rw — API30 logical partitions refuse
+# `adb remount`, so the flag does the job at boot instead.
+adb pull /system/lib/libndk_translation.so /tmp/ndk32.so >/dev/null 2>&1 || echo "   !! pull failed"
 rm -f /tmp/ndk32.patched
 python3 - /tmp/ndk32.so <<'PY' || echo "   !! libndk patch skipped (see above)"
 import sys, subprocess, re, os
@@ -68,8 +60,8 @@ open('/tmp/ndk32.patched', 'w').write('1')
 print(f'   patched DoBadTrampoline @ file {hex(off)} (va {hex(va)}) -> ret 0')
 PY
 if [ -f /tmp/ndk32.patched ]; then
-  adb push /tmp/ndk32.so /system/lib/libndk_translation.so
-  adb shell 'sync; reboot'
+  adb push /tmp/ndk32.so /system/lib/libndk_translation.so || echo "   !! push failed"
+  ad 'sync; reboot'
   adb wait-for-device
   for i in $(seq 1 60); do
     [ "$(ad getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 5

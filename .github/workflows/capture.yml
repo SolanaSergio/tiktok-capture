@@ -76,7 +76,9 @@ jobs:
           cores: 4
           ram-size: 4096M
           emulator-boot-timeout: 1800
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
+          # -writable-system: /system stays rw — adb remount can't handle
+          # API30's logical partitions; the libndk patch pushes straight in
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -writable-system
           disable-animations: true
           disable-linux-hw-accel: false
           # the action runs each line as its own `sh -c` — keep it one line
