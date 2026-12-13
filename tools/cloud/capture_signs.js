@@ -326,6 +326,54 @@ function doHook() {
           } catch (e) {}
         }
         send({ ev: 'ctxptrs', handle: hv, objs: closed });
+        // whole-region dump: every rw- mapping containing an observed guest
+        // VA (ctx, closure ptrs, registry nodes, handles). Pointer-chasing
+        // misses sibling objects — page coverage catches everything.
+        var wants = {};
+        function want(v) { if (v > 0x08000000) wants[(v >>> 12) & 0xfffff] = 1; }
+        want(hvn);
+        ptrs.forEach(function (p) { want(p.va); });
+        nodes.forEach(function (n) {
+          [n.addr, n.left, n.right, n.parent, n.key, n.val, n.x18]
+            .forEach(function (k) { want(parseInt(k)); });
+        });
+        [signHandle, mintedHandle, ctxHandle].forEach(function (h) {
+          if (h !== null && String(h) !== '0') {
+            var v = Number(h); if (v < 0) v += 0x100000000;
+            want(v);
+          }
+        });
+        try {
+          var ranges = Process.enumerateRanges({ protection: 'rw-',
+                                                 coalesce: true });
+          var budget = 0x1800000, RC = 0x8000;
+          ranges.forEach(function (r) {
+            if (budget <= 0) return;
+            var lo = parseInt(r.base.toString()), hi = lo + r.size;
+            var hit = false;
+            for (var pg in wants) {
+              var pa = (pg | 0) << 12;
+              if (pa >= lo && pa < hi) { hit = true; break; }
+            }
+            if (!hit) return;
+            var cap = Math.min(r.size, 0x200000, budget);
+            for (var c2 = 0; c2 < cap; c2 += RC) {
+              var n2 = Math.min(RC, cap - c2);
+              try {
+                send({ ev: 'range', base: '0x' + (lo + c2).toString(16),
+                       data: hex(r.base.add(c2).readByteArray(n2)) });
+              } catch (e2) {
+                send({ ev: 'range', base: '0x' + (lo + c2).toString(16),
+                       data: '' });
+              }
+            }
+            budget -= cap;
+            send({ ev: 'memdump', msg: 'range ' + r.base + ' size 0x' +
+                   r.size.toString(16) + ' dumped 0x' + cap.toString(16) });
+          });
+        } catch (e3) {
+          send({ ev: 'memdump', msg: 'range dump failed: ' + e3 });
+        }
       }
       // config object + whole .data/.bss (seg2: pv 0x1306c0, size 0xfa7c)
       send({ ev: 'cfg', data: hex(base.add(0x1403e8).readByteArray(0x400)) });
