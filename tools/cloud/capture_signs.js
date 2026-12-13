@@ -301,25 +301,28 @@ function doHook() {
       send({ ev: 'regmap', base: String(mbase),
              head0: hp32(r32(mbase)),
              root: hp32(root), nodes: nodes });
-      // module ctx: first live handle (sign || ctx) -> struct dump
-      var hv = signHandle || ctxHandle || mintedHandle;
+      // module ctx: first real handle (prefer sign, skip '0' sentinels)
+      var hv = null;
+      [signHandle, mintedHandle, ctxHandle].forEach(function (h) {
+        if (hv === null && h !== null && String(h) !== '0') hv = h;
+      });
       if (hv !== null) {
         var hvn = Number(hv);
         if (hvn < 0) hvn += 0x100000000;  // handles are guest u32 VAs
         var hp = ptr(hp32(hvn));
         send({ ev: 'ctx', handle: hv, va: hp32(hvn),
-               data: hex(hp.readByteArray(0x200)) });
-        // one-level pointer closure: dump 0x80B at each plausible guest ptr
+               data: hex(hp.readByteArray(0x300)) });
+        // one-level pointer closure: dump 0x100B at each plausible guest ptr
         var ptrs = [];
-        for (var o = 0; o < 0x200; o += 4) {
+        for (var o = 0; o < 0x300; o += 4) {
           var v = r32(hp.add(o));
           if (v > 0x08000000 && v < 0xf8000000) ptrs.push({ off: o, va: v });
         }
         var closed = [];
-        for (var pi = 0; pi < ptrs.length && pi < 40; pi++) {
+        for (var pi = 0; pi < ptrs.length && pi < 48; pi++) {
           try {
             closed.push({ off: ptrs[pi].off, va: hp32(ptrs[pi].va),
-                          data: hex(ptr(hp32(ptrs[pi].va)).readByteArray(0x80)) });
+                          data: hex(ptr(hp32(ptrs[pi].va)).readByteArray(0x100)) });
           } catch (e) {}
         }
         send({ ev: 'ctxptrs', handle: hv, objs: closed });
@@ -350,8 +353,11 @@ function doHook() {
   // oracle calls don't burn their window on the mint round-trip
   var pm = 0;
   var pmt = setInterval(function () {
-    // once any live handle exists, dump guest state for offline emulation
-    if (signHandle !== null || ctxHandle !== null || mintedHandle !== null) {
+    // once a REAL handle exists (not '0' sentinel), dump guest state
+    var rh = signHandle || mintedHandle;
+    if (rh === null && ctxHandle !== null && String(ctxHandle) !== '0')
+      rh = ctxHandle;
+    if (rh !== null) {
       try { dumpGuest(); } catch (e) {}
     }
     if (mintedHandle !== null) { clearInterval(pmt); return; }
