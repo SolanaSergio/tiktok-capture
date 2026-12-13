@@ -146,6 +146,8 @@ function doHook() {
   function toNum(v) {
     if (v === null || v === undefined) return null;
     if (typeof v === 'number') return v;
+    // invoke()'s declared return is Object — cast to Long before unboxing
+    try { var c = Java.cast(v, Java.use('java.lang.Long')).longValue(); return typeof c === 'number' ? c : toNum(c); } catch (e) {}
     try { var n = v.longValue(); return typeof n === 'number' ? n : toNum(n); } catch (e) {}
     try { var p = parseInt(String(v), 10); return isNaN(p) ? null : p; } catch (e) {}
     return null;
