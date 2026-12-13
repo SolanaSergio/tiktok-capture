@@ -150,26 +150,42 @@ function doHook() {
     try { var p = parseInt(String(v), 10); return isNaN(p) ? null : p; } catch (e) {}
     return null;
   }
+  function callKA(op, handle, url, hdrArr, tried) {
+    // frida won't coerce JS number -> primitive long; Method.invoke unboxes
+    // a boxed java.lang.Long natively, so reflection is the reliable path.
+    var kk = Java.use('ms.bd.o.k');
+    var JInt = Java.use('java.lang.Integer');
+    var JLong = Java.use('java.lang.Long');
+    var m = kk.class.getDeclaredMethod('a', [
+      JInt.TYPE, JInt.TYPE, JLong.TYPE,
+      Java.use('java.lang.String').class,
+      Java.use('java.lang.Object').class]);
+    m.setAccessible(true);
+    var args = Java.array('java.lang.Object', [
+      JInt.valueOf(String(op)), JInt.valueOf('0'),
+      JLong.valueOf(String(handle)), url, hdrArr]);
+    tried.push('refl');
+    return m.invoke(null, args);
+  }
   rpc.exports.sign = function (url, hdrsJson) {
-    var result = null, err = null, tried = 'h=' + typeof lastHandle;
+    var result = null, err = null, tried = ['h=' + typeof lastHandle];
     Java.perform(function () {
       try {
         var kk = Java.use('ms.bd.o.k');
         var lh = toNum(lastHandle);
         if (lh === null) {
-          var m = kk.a(0x4000002, 0, 0, '473824', null);
-          lastHandle = m;
-          lh = toNum(m);
-          tried += '|mint->' + typeof lh;
+          lastHandle = callKA(0x4000002, 0, '473824', null, tried);
+          lh = toNum(lastHandle);
+          tried.push('mint->' + typeof lh);
         }
         if (lh === null) { err = 'no usable handle (' + tried + ')'; return; }
         var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
-        var ret = kk.a(0x3000001, 0, lh, url, hdrArr);
+        var ret = callKA(0x3000001, lh, url, hdrArr, tried);
         var RA = Java.use('java.lang.reflect.Array');
         var n = RA.getLength(ret), out = [];
         for (var i = 0; i < n; i++) out.push(String(RA.get(ret, i)));
         result = { handle: String(lh), headers: out };
-      } catch (e) { err = String(e) + ' [' + tried + ']'; }
+      } catch (e) { err = String(e) + ' [' + tried.join('|') + ']'; }
     });
     if (err) return { error: err };
     return result;
