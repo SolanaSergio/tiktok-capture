@@ -55,6 +55,13 @@ jobs:
           wc -l capture.jsonl || true
 
       # ---------- avd backend ----------
+      - name: KVM diagnostics
+        if: inputs.backend == 'avd'
+        run: |
+          ls -l /dev/kvm 2>&1 || true
+          egrep -c '(vmx|svm)' /proc/cpuinfo || true
+          kvm-ok 2>/dev/null || true
+
       - name: enable KVM + boot emulator + capture
         if: inputs.backend == 'avd'
         uses: reactivecircus/android-emulator-runner@v2
@@ -63,8 +70,12 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: Nexus 6
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 1800
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           disable-animations: true
+          disable-linux-hw-accel: false
           script: |
             cd tools/cloud
             bash provision_avd.sh
