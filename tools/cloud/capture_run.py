@@ -54,7 +54,7 @@ def launch_headless():
     """Boot the app WITHOUT a UI — broadcast a self-delivered intent so
     Application.onCreate (metasec init) runs but no Activity/Lynx renders."""
     for intent in (
-        f'-f 0x20 -a android.intent.action.MY_PACKAGE_REPLACED -p {PKG}',
+        f'-f 0x20 -a android.intent.action.MY_PACKAGE_REPLACED -p {PKG} -d package:{PKG}',
         f'-f 0x20 -a android.intent.action.BOOT_COMPLETED -p {PKG}',
     ):
         dc(f'am broadcast {intent}')
@@ -65,6 +65,9 @@ def launch_headless():
 
 def main():
     dc(f'am force-stop {PKG}')
+    # no network -> no feed content -> no Lynx card render -> avoids the
+    # lynx-card-servi SEGV path; signing is purely local compute anyway
+    dc('svc data disable; svc wifi disable')
     comp = resolve_launcher(PKG)
     print(f'[+] launcher component: {comp}', flush=True)
     headless = launch_headless()
