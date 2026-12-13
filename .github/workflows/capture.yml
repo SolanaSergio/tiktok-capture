@@ -81,7 +81,7 @@ jobs:
           disable-linux-hw-accel: false
           # the action runs each line as its own `sh -c` — keep it one line
           # so cd persists into the capture call
-          script: bash tools/cloud/provision_avd.sh && cd tools/cloud && rm -f capture.jsonl && (DC=adb python3 capture_run.py "${{ inputs.duration }}" || true); wc -l tools/cloud/capture.jsonl || true
+          script: bash tools/cloud/provision_avd.sh && cd tools/cloud && rm -f capture.jsonl && (DC=adb python3 capture_run.py "${{ inputs.duration }}" || true); wc -l capture.jsonl || true
 
       - name: upload capture artifact
         uses: actions/upload-artifact@v4

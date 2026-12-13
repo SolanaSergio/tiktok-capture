@@ -22,6 +22,65 @@ echo "   abilist:   $(ad getprop ro.product.cpu.abilist | tr -d '\r')"
 echo "   abilist32: $(ad getprop ro.product.cpu.abilist32 | tr -d '\r')"
 echo "   model:     $(ad getprop ro.product.model | tr -d '\r')  $(ad getprop ro.build.fingerprint | tr -d '\r')"
 
+echo "== [5b/7] patch emulator libndk (DoBadTrampoline -> ret 0) =="
+# The AVD's ARM translation is Google's own libndk build — the same
+# unproxied-JNI trampoline abort class as the redroid prebuilt. Symbols are
+# present, so locate DoBadTrampoline via objdump rather than a fixed offset.
+# /system is a logical partition: disable verity, reboot, remount rw.
+adb disable-verity >/dev/null 2>&1 || true
+adb reboot
+adb wait-for-device
+for i in $(seq 1 60); do
+  [ "$(ad getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 5
+done
+adb root >/dev/null 2>&1 || true
+adb wait-for-device
+adb remount 2>&1 | tail -1
+adb pull /system/lib/libndk_translation.so /tmp/ndk32.so >/dev/null 2>&1
+rm -f /tmp/ndk32.patched
+python3 - /tmp/ndk32.so <<'PY' || echo "   !! libndk patch skipped (see above)"
+import sys, subprocess, re, os
+f = sys.argv[1]
+d = bytearray(open(f, 'rb').read())
+# symbol -> vaddr via objdump; symbols are present in the emulator build
+out = subprocess.run(['objdump', '-d', f], capture_output=True, text=True).stdout
+m = re.search(r'^([0-9a-f]+) <[^>]*DoBadTrampoline[^>]*>:', out, re.M)
+if not m:
+    sys.exit('!! DoBadTrampoline symbol not found')
+va = int(m.group(1), 16)
+# vaddr -> file offset via program headers
+ph = subprocess.run(['readelf', '-lW', f], capture_output=True, text=True).stdout
+off = None
+for line in ph.splitlines():
+    mm = re.match(r'\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x([0-9a-f]+)', line)
+    if mm:
+        po, pv, ps = int(mm.group(1),16), int(mm.group(2),16), int(mm.group(3),16)
+        if pv <= va < pv + ps:
+            off = po + (va - pv); break
+if off is None:
+    sys.exit('!! vaddr->offset map failed')
+want = bytes.fromhex('5589e5535683e4f0')  # push ebp;mov ebp,esp;push ebx;push esi;and esp,-16
+if d[off:off+len(want)] != want:
+    sys.exit(f'!! prologue mismatch at {hex(off)}: {d[off:off+8].hex()}')
+d[off:off+3] = bytes.fromhex('31c0c3')  # xor eax,eax; ret
+open(f, 'wb').write(d)
+open('/tmp/ndk32.patched', 'w').write('1')
+print(f'   patched DoBadTrampoline @ file {hex(off)} (va {hex(va)}) -> ret 0')
+PY
+if [ -f /tmp/ndk32.patched ]; then
+  adb push /tmp/ndk32.so /system/lib/libndk_translation.so
+  adb shell 'sync; reboot'
+  adb wait-for-device
+  for i in $(seq 1 60); do
+    [ "$(ad getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 5
+  done
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device
+  echo "   rebooted with patched libndk"
+else
+  echo "   !! patch skipped — unpatched libndk stays"
+fi
+
 echo "== [6/7] install TikTok =="
 APKS=(apk/TikTok_Pro-48.1.4.apk \
       apk/splits/config.armeabi_v7a.apk \
