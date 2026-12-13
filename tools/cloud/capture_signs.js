@@ -106,13 +106,18 @@ function doHook() {
       }
       var t0 = Date.now();
       var ret = ov.apply(this, arguments);
-      // capture live handle objects (boxed Longs) — replayed verbatim into
-      // invoke() args where the JVM auto-unboxes them to primitive long
+      // capture handle VALUES as decimal strings — frida GCs borrowed
+      // jobjects ("Wrapper is disposed"), strings are immortal and
+      // JLong.valueOf() rebuilds the real Long at call time
       if (arguments.length > 2 && arguments[2] !== null) {
-        if (ctxHandle === null) ctxHandle = arguments[2];
-        if (arguments[0] === 50331649) signHandle = arguments[2];
+        try {
+          if (ctxHandle === null) ctxHandle = String(arguments[2]);
+          if (arguments[0] === 50331649) signHandle = String(arguments[2]);
+        } catch (e) {}
       }
-      if (arguments[0] === 67108866 && ret !== null) mintedHandle = ret;
+      if (arguments[0] === 67108866 && ret !== null) {
+        try { mintedHandle = String(ret); } catch (e) {}
+      }
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -179,8 +184,8 @@ function doHook() {
         var hObj = signHandle || mintedHandle;
         if (hObj === null && ctxHandle !== null) {
           try {
-            hObj = callKA(0x4000002, ctxHandle, '473824', null, tried);
-            mintedHandle = hObj;
+            var mr = callKA(0x4000002, ctxHandle, '473824', null, tried);
+            if (mr !== null) { hObj = String(mr); mintedHandle = hObj; }
           } catch (e) { tried.push('mint:' + String(e).slice(0, 60)); }
         }
         if (hObj === null) { err = 'no handle yet [' + tried.join('|') + ']'; return; }
@@ -232,9 +237,12 @@ function doHook() {
     if (ctxHandle === null) { if (++pm > 60) clearInterval(pmt); return; }
     Java.perform(function () {
       try {
-        mintedHandle = callKA(0x4000002, ctxHandle, '473824', null, []);
-        send({ ev: 'hook', msg: 'pre-minted handle ' + String(mintedHandle) });
-        clearInterval(pmt);
+        var mr = callKA(0x4000002, ctxHandle, '473824', null, []);
+        if (mr !== null) {
+          mintedHandle = String(mr);
+          send({ ev: 'hook', msg: 'pre-minted handle ' + mintedHandle });
+          clearInterval(pmt);
+        }
       } catch (e) { /* keep polling */ }
     });
   }, 250);
