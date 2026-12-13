@@ -156,10 +156,10 @@ function doHook() {
     var kk = Java.use('ms.bd.o.k');
     var JInt = Java.use('java.lang.Integer');
     var JLong = Java.use('java.lang.Long');
-    var m = kk.class.getDeclaredMethod('a', [
+    var m = kk.class.getDeclaredMethod('a', Java.array('java.lang.Class', [
       JInt.TYPE, JInt.TYPE, JLong.TYPE,
       Java.use('java.lang.String').class,
-      Java.use('java.lang.Object').class]);
+      Java.use('java.lang.Object').class]));
     m.setAccessible(true);
     var args = Java.array('java.lang.Object', [
       JInt.valueOf(String(op)), JInt.valueOf('0'),
