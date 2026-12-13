@@ -100,16 +100,13 @@ function doHook() {
       }
       var t0 = Date.now();
       var ret = ov.apply(this, arguments);
-      // cache the live sign-handle from natural traffic:
-      // 0x3000001 sign call: arg2 = handle; 0x4000002 mint: ret = handle
-      function norm(v) {
-        if (v === null || v === undefined) return null;
-        if (v.longValue) return v.longValue();
-        if (typeof v === 'object') { try { return parseInt(String(v)); } catch (e) { return null; } }
-        return v;
+      // capture live handle objects (boxed Longs) — replayed verbatim into
+      // invoke() args where the JVM auto-unboxes them to primitive long
+      if (arguments.length > 2 && arguments[2] !== null) {
+        if (ctxHandle === null) ctxHandle = arguments[2];
+        if (arguments[0] === 50331649) signHandle = arguments[2];
       }
-      if (arguments[0] === 50331649) lastHandle = norm(arguments[2]);
-      if (arguments[0] === 67108866 && ret !== null) lastHandle = norm(ret);
+      if (arguments[0] === 67108866 && ret !== null) mintedHandle = ret;
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -139,19 +136,10 @@ function doHook() {
     send({ ev: 'hook', msg: 'MS.b not loadable: ' + e });
   }
 
-  // ---- signing oracle: mint handle + call k.a(0x3000001) on demand ----
-  var lastHandle = null;
-  // java.lang.Long object -> primitive long (JS number). The captured handle
-  // arrives boxed; frida won't coerce a Long into a `long` param.
-  function toNum(v) {
-    if (v === null || v === undefined) return null;
-    if (typeof v === 'number') return v;
-    // invoke()'s declared return is Object — cast to Long before unboxing
-    try { var c = Java.cast(v, Java.use('java.lang.Long')).longValue(); return typeof c === 'number' ? c : toNum(c); } catch (e) {}
-    try { var n = v.longValue(); return typeof n === 'number' ? n : toNum(n); } catch (e) {}
-    try { var p = parseInt(String(v), 10); return isNaN(p) ? null : p; } catch (e) {}
-    return null;
-  }
+  // ---- signing oracle: replay live handle + call k.a(0x3000001) on demand ----
+  // natural traffic: a(0x4000002, 0, ctxHandle, '473824', null) -> Long signHandle
+  //                  a(0x3000001, 0, signHandle, url, String[] hdrs) -> String[]
+  var ctxHandle = null, signHandle = null, mintedHandle = null;
   function callKA(op, handle, url, arg5, tried) {
     // frida won't coerce JS number -> primitive long; Method.invoke unboxes
     // a boxed java.lang.Long natively, so reflection is the reliable path.
@@ -164,24 +152,27 @@ function doHook() {
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
     var jurl = url === null ? null : Java.use('java.lang.String').$new(url);
+    // handle may be a live Long object (replay verbatim) or a number/string
+    var harg = (handle !== null && typeof handle === 'object')
+      ? handle : JLong.valueOf(String(handle));
     var args = Java.array('java.lang.Object', [
-      JInt.valueOf(String(op)), JInt.valueOf('0'),
-      JLong.valueOf(String(handle)), jurl, arg5]);
+      JInt.valueOf(String(op)), JInt.valueOf('0'), harg, jurl, arg5]);
     tried.push('refl');
     return m.invoke(null, args);
   }
   rpc.exports.sign = function (url, hdrsJson) {
-    var result = null, err = null, tried = ['h=' + typeof lastHandle];
+    var result = null, err = null;
+    var tried = ['ctx=' + (ctxHandle !== null), 'sh=' + (signHandle !== null)];
     Java.perform(function () {
       try {
-        var kk = Java.use('ms.bd.o.k');
-        var lh = toNum(lastHandle);
-        if (lh === null) {
-          lastHandle = callKA(0x4000002, 0, '473824', null, tried);
-          lh = toNum(lastHandle);
-          tried.push('mint->' + typeof lh);
+        var hObj = signHandle || mintedHandle;
+        if (hObj === null && ctxHandle !== null) {
+          try {
+            hObj = callKA(0x4000002, ctxHandle, '473824', null, tried);
+            mintedHandle = hObj;
+          } catch (e) { tried.push('mint:' + String(e).slice(0, 60)); }
         }
-        if (lh === null) { err = 'no usable handle (' + tried + ')'; return; }
+        if (hObj === null) { err = 'no handle yet [' + tried.join('|') + ']'; return; }
         var attempts = [null];
         try {
           var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
@@ -189,14 +180,14 @@ function doHook() {
         } catch (e2) { tried.push('hdrcast:' + String(e2).slice(0, 50)); }
         var ret = null, lastErr = null;
         for (var i = 0; i < attempts.length; i++) {
-          try { ret = callKA(0x3000001, lh, url, attempts[i], tried); break; }
-          catch (e) { lastErr = e; }
+          try { ret = callKA(0x3000001, hObj, url, attempts[i], tried); break; }
+          catch (e) { lastErr = e; tried.push('s' + i + ':' + String(e).slice(0, 60)); }
         }
         if (ret === null) throw lastErr;
         var RA = Java.use('java.lang.reflect.Array');
         var n = RA.getLength(ret), out = [];
         for (var j = 0; j < n; j++) out.push(String(RA.get(ret, j)));
-        result = { handle: String(lh), headers: out };
+        result = { headers: out };
       } catch (e) { err = String(e) + ' [' + tried.join('|') + ']'; }
     });
     if (err) return { error: err };
@@ -235,18 +226,20 @@ function doHook() {
     send({ ev: 'hook', msg: 'thread-freeze setup failed: ' + e });
   }
 
-  // pre-mint a handle ~400ms in (native lib initialized by then) so
-  // oracle calls don't burn their ~1.5s window on the mint
-  setTimeout(function () {
+  // pre-mint once a ctx handle exists (natural traffic supplies it) so
+  // oracle calls don't burn their window on the mint round-trip
+  var pm = 0;
+  var pmt = setInterval(function () {
+    if (mintedHandle !== null) { clearInterval(pmt); return; }
+    if (ctxHandle === null) { if (++pm > 60) clearInterval(pmt); return; }
     Java.perform(function () {
       try {
-        var kk = Java.use('ms.bd.o.k');
-        var m = kk.a(0x4000002, 0, 0, '473824', null);
-        lastHandle = (m && m.longValue) ? m.longValue() : m;
-        send({ ev: 'hook', msg: 'pre-minted handle ' + lastHandle });
-      } catch (e) { send({ ev: 'hook', msg: 'pre-mint failed: ' + e }); }
+        mintedHandle = callKA(0x4000002, ctxHandle, '473824', null, []);
+        send({ ev: 'hook', msg: 'pre-minted handle ' + String(mintedHandle) });
+        clearInterval(pmt);
+      } catch (e) { /* keep polling */ }
     });
-  }, 400);
+  }, 250);
   send({ ev: 'hook', msg: 'oracle ready' });
   });
 }
