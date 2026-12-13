@@ -152,9 +152,14 @@ function doHook() {
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
     var jurl = url === null ? null : Java.use('java.lang.String').$new(url);
-    // handle may be a live Long object (replay verbatim) or a number/string
-    var harg = (handle !== null && typeof handle === 'object')
-      ? handle : JLong.valueOf(String(handle));
+    // captured handle is frida's internal long-boxing, not a real jobject —
+    // rebuild a genuine java.lang.Long from its decimal string
+    var harg;
+    try { harg = JLong.valueOf(String(handle)); }
+    catch (e) {
+      throw new Error('handle->Long failed: ' + typeof handle + ' "'
+                      + String(handle).slice(0, 60) + '"');
+    }
     var args = Java.array('java.lang.Object', [
       JInt.valueOf(String(op)), JInt.valueOf('0'), harg, jurl, arg5]);
     tried.push('refl');
