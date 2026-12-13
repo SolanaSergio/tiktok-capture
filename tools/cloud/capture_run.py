@@ -64,6 +64,23 @@ def wait_pid(pkg, timeout=420):
         time.sleep(4)
     return None
 
+def proc_pids():
+    out = dc('ls /proc | grep -E "^[0-9]+$"')
+    return set(int(x) for x in out.split() if x.isdigit())
+
+def new_app_pid(before):
+    """a debug-suspended app's cmdline isn't the pkg name yet — spot it as a
+    NEW pid whose cmdline isn't empty."""
+    out = dc('for p in /proc/[0-9]*/cmdline; do c=$(tr "\\0" " " < "$p" '
+             '2>/dev/null); [ -n "$c" ] && echo "${p%%/cmdline*} $c"; done')
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            d = ''.join(ch for ch in parts[0] if ch.isdigit())
+            if d and int(d) not in before:
+                return int(d)
+    return None
+
 def resolve_launcher(pkg):
     out = dc(f'cmd package resolve-activity --brief -a android.intent.action.MAIN '
              f'-c android.intent.category.LAUNCHER {pkg}')
@@ -137,19 +154,23 @@ def main():
     if sess is None:
         # debugger-gate the launch: -w suspends the app in attach_vm until a
         # debugger arrives, giving an unlimited attach window (userdebug builds
-        # allow this for any package); clear-debug-app resumes it afterwards
+        # allow this for any package); clear-debug-app resumes it afterwards.
+        # The suspended proc's cmdline isn't the pkg name yet — find it as the
+        # NEW pid after am start.
         dc(f'am force-stop {PKG}')
         dc(f'am set-debug-app -w {PKG}')
+        before = proc_pids()
         if comp:
             dc(f'am start -n {comp}')
-        for attempt in range(12):
-            pid = wait_pid(PKG, timeout=25)
-            if not pid:
-                print('   app gone — relaunching', flush=True)
-                if comp:
+        sess = None
+        for attempt in range(40):
+            pid = new_app_pid(before)
+            if pid is None:
+                if attempt and attempt % 10 == 0 and comp:
                     dc(f'am start -n {comp}')
+                time.sleep(2)
                 continue
-            print(f'[+] pid {pid} — attach attempt {attempt}', flush=True)
+            print(f'[+] pid {pid} (new proc) — attach attempt {attempt}', flush=True)
             for dev in devs:
                 ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                 if ok:
@@ -158,6 +179,7 @@ def main():
                 print(f'   attach: {str(r)[:80]}', flush=True)
             if sess:
                 break
+            before.add(pid)  # dead already — exclude and keep looking
             time.sleep(1)
     if sess is None:
         print('[!] attach failed — what frida sees:', flush=True)
@@ -217,14 +239,16 @@ def main():
             pass
         dc(f'am force-stop {PKG}')
         dc(f'am set-debug-app -w {PKG}')
+        before = proc_pids()
         if comp:
             dc(f'am start -n {comp}')
         sess = None
-        for attempt in range(15):
-            pid = wait_pid(PKG, timeout=25)
-            if not pid:
-                if comp:
+        for attempt in range(40):
+            pid = new_app_pid(before)
+            if pid is None:
+                if attempt and attempt % 10 == 0 and comp:
                     dc(f'am start -n {comp}')
+                time.sleep(2)
                 continue
             for dev in devs:
                 ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
@@ -232,6 +256,10 @@ def main():
                     sess = r
                     break
                 print(f'   re-attach: {str(r)[:60]}', flush=True)
+            if not sess:
+                before.add(pid)
+                time.sleep(1)
+                continue
             if sess:
                 print(f'[+] re-attached to live pid {pid}', flush=True)
                 script = sess.create_script(
