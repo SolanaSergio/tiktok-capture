@@ -344,32 +344,40 @@ function doHook() {
           }
         });
         try {
-          var ranges = Process.enumerateRanges({ protection: 'rw-',
+          var ranges = Process.enumerateRanges({ protection: 'r--',
                                                  coalesce: true });
+          send({ ev: 'memdump', msg: 'scanning ' + ranges.length +
+               ' ranges, ' + Object.keys(wants).length + ' wanted pages' });
           var budget = 0x1800000, RC = 0x8000;
           ranges.forEach(function (r) {
             if (budget <= 0) return;
             var lo = parseInt(r.base.toString()), hi = lo + r.size;
-            var hit = false;
+            var loPg = -1, hiPg = -1;
             for (var pg in wants) {
               var pa = (pg | 0) << 12;
-              if (pa >= lo && pa < hi) { hit = true; break; }
+              if (pa >= lo && pa < hi) {
+                if (loPg < 0 || pa < loPg) loPg = pa;
+                if (pa > hiPg) hiPg = pa;
+              }
             }
-            if (!hit) return;
-            var cap = Math.min(r.size, 0x200000, budget);
+            if (loPg < 0) return;
+            var start = Math.max(lo, loPg - 0x1000);
+            var cap = Math.min(hi - start, 0x400000, budget);
             for (var c2 = 0; c2 < cap; c2 += RC) {
               var n2 = Math.min(RC, cap - c2);
               try {
-                send({ ev: 'range', base: '0x' + (lo + c2).toString(16),
-                       data: hex(r.base.add(c2).readByteArray(n2)) });
+                send({ ev: 'range', base: '0x' + (start + c2).toString(16),
+                       data: hex(r.base.add(start - lo + c2)
+                                 .readByteArray(n2)) });
               } catch (e2) {
-                send({ ev: 'range', base: '0x' + (lo + c2).toString(16),
+                send({ ev: 'range', base: '0x' + (start + c2).toString(16),
                        data: '' });
               }
             }
             budget -= cap;
             send({ ev: 'memdump', msg: 'range ' + r.base + ' size 0x' +
-                   r.size.toString(16) + ' dumped 0x' + cap.toString(16) });
+                   r.size.toString(16) + ' dumped 0x' + cap.toString(16) +
+                   ' @0x' + start.toString(16) });
           });
         } catch (e3) {
           send({ ev: 'memdump', msg: 'range dump failed: ' + e3 });
