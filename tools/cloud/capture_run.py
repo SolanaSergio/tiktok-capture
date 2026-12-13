@@ -86,8 +86,11 @@ def main():
     print('[+] app launched, waiting for process...', flush=True)
     pid = wait_pid(PKG)
     if not pid:
-        print('[!] app never showed a process — logcat tail:', flush=True)
-        print(dc('logcat -d -t 400 | tail -80', cap=90), flush=True)
+        print('[!] app never showed a process — diagnostics:', flush=True)
+        print(dc('am start -n ' + (comp or PKG) + ' 2>&1 | head -10'), flush=True)
+        print(dc('logcat -d -b crash -t 200 | tail -60', cap=90), flush=True)
+        print(dc('logcat -d -t 1200 | grep -iE "ActivityManager|Start proc|zygote|houdini|native.bridge|tiktok|aweme|linker|dlopen|SIG|Fatal" | tail -80',
+                 cap=90), flush=True)
         sys.exit(1)
     mgr = frida.get_device_manager()
     devs = []
