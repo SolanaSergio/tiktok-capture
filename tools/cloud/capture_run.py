@@ -180,47 +180,49 @@ def main():
         # release the debugger-gated app — hooks are already live
         dc('am clear-debug-app')
         print('[+] released debug-gated app', flush=True)
-        # spawn can yield a wrong-ABI (64-bit) process where the ARM libs never
-        # load — if no k.a traffic within 8s, force-stop and attach to a
-        # naturally launched instance instead (correct zygote every time)
-        t_l = time.time()
-        while ka_seen[0] == 0 and time.time() - t_l < 8:
-            if getattr(sess, 'is_detached', False):
-                break
-            time.sleep(0.2)
-        if ka_seen[0] == 0:
-            print('[!] no k.a traffic after spawn — natural launch + attach', flush=True)
-            try:
-                sess.detach()
-            except Exception:
-                pass
-            dc(f'am force-stop {PKG}')
-            if comp:
-                dc(f'am start -n {comp}')
-            sess = None
-            for attempt in range(15):
-                pid = wait_pid(PKG, timeout=20)
-                if not pid:
-                    if comp:
-                        dc(f'am start -n {comp}')
-                    continue
-                for dev in devs:
-                    try:
-                        sess = dev.attach(pid)
-                        break
-                    except Exception as e:
-                        print(f'   re-attach {type(e).__name__}: {str(e)[:60]}',
-                              flush=True)
-                if sess:
-                    print(f'[+] re-attached to live pid {pid}', flush=True)
-                    script = sess.create_script(
-                        open('capture_signs.js').read())
-                    script.on('message', on_msg)
-                    script.load()
+    # liveness: spawn can yield a wrong-ABI (64-bit) process where the ARM libs
+    # never load — if no k.a traffic within 8s, relaunch debug-gated (app
+    # suspended in attach_vm, correct ABI guaranteed) and re-attach
+    t_l = time.time()
+    while ka_seen[0] == 0 and time.time() - t_l < 8:
+        if getattr(sess, 'is_detached', False):
+            break
+        time.sleep(0.2)
+    if ka_seen[0] == 0 and sess is not None:
+        print('[!] no k.a traffic — relaunch debug-gated + attach', flush=True)
+        try:
+            sess.detach()
+        except Exception:
+            pass
+        dc(f'am force-stop {PKG}')
+        dc(f'am set-debug-app -w {PKG}')
+        if comp:
+            dc(f'am start -n {comp}')
+        sess = None
+        for attempt in range(15):
+            pid = wait_pid(PKG, timeout=25)
+            if not pid:
+                if comp:
+                    dc(f'am start -n {comp}')
+                continue
+            for dev in devs:
+                try:
+                    sess = dev.attach(pid)
                     break
-                time.sleep(1)
-            if sess is None:
-                print('[!] re-attach failed', flush=True)
+                except Exception as e:
+                    print(f'   re-attach {type(e).__name__}: {str(e)[:60]}',
+                          flush=True)
+            if sess:
+                print(f'[+] re-attached to live pid {pid}', flush=True)
+                script = sess.create_script(
+                    open('capture_signs.js').read())
+                script.on('message', on_msg)
+                script.load()
+                dc('am clear-debug-app')
+                break
+            time.sleep(1)
+        if sess is None:
+            print('[!] re-attach failed', flush=True)
     print(f'[+] capturing for {DURATION}s', flush=True)
 
     # on-demand oracle probes — controlled matrix:
