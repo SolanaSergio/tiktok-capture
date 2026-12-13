@@ -150,7 +150,7 @@ function doHook() {
     try { var p = parseInt(String(v), 10); return isNaN(p) ? null : p; } catch (e) {}
     return null;
   }
-  function callKA(op, handle, url, hdrArr, tried) {
+  function callKA(op, handle, url, arg5, tried) {
     // frida won't coerce JS number -> primitive long; Method.invoke unboxes
     // a boxed java.lang.Long natively, so reflection is the reliable path.
     var kk = Java.use('ms.bd.o.k');
@@ -162,13 +162,9 @@ function doHook() {
       Java.use('java.lang.Object').class]));
     m.setAccessible(true);
     var jurl = url === null ? null : Java.use('java.lang.String').$new(url);
-    var RA = Java.use('java.lang.reflect.Array');
-    var args = RA.newInstance(Java.use('java.lang.Object').class, 5);
-    RA.set(args, 0, JInt.valueOf(String(op)));
-    RA.set(args, 1, JInt.valueOf('0'));
-    RA.set(args, 2, JLong.valueOf(String(handle)));
-    RA.set(args, 3, jurl);
-    RA.set(args, 4, hdrArr);
+    var args = Java.array('java.lang.Object', [
+      JInt.valueOf(String(op)), JInt.valueOf('0'),
+      JLong.valueOf(String(handle)), jurl, arg5]);
     tried.push('refl');
     return m.invoke(null, args);
   }
@@ -184,11 +180,20 @@ function doHook() {
           tried.push('mint->' + typeof lh);
         }
         if (lh === null) { err = 'no usable handle (' + tried + ')'; return; }
-        var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
-        var ret = callKA(0x3000001, lh, url, hdrArr, tried);
+        var attempts = [null];
+        try {
+          var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
+          attempts.push(Java.cast(hdrArr, Java.use('java.lang.Object')));
+        } catch (e2) { tried.push('hdrcast:' + String(e2).slice(0, 50)); }
+        var ret = null, lastErr = null;
+        for (var i = 0; i < attempts.length; i++) {
+          try { ret = callKA(0x3000001, lh, url, attempts[i], tried); break; }
+          catch (e) { lastErr = e; }
+        }
+        if (ret === null) throw lastErr;
         var RA = Java.use('java.lang.reflect.Array');
         var n = RA.getLength(ret), out = [];
-        for (var i = 0; i < n; i++) out.push(String(RA.get(ret, i)));
+        for (var j = 0; j < n; j++) out.push(String(RA.get(ret, j)));
         result = { handle: String(lh), headers: out };
       } catch (e) { err = String(e) + ' [' + tried.join('|') + ']'; }
     });
