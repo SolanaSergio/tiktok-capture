@@ -54,8 +54,8 @@ def launch_headless():
     """Boot the app WITHOUT a UI — broadcast a self-delivered intent so
     Application.onCreate (metasec init) runs but no Activity/Lynx renders."""
     for intent in (
-        f'-a android.intent.action.MY_PACKAGE_REPLACED -p {PKG}',
-        f'-a android.intent.action.BOOT_COMPLETED -p {PKG}',
+        f'-f 0x20 -a android.intent.action.MY_PACKAGE_REPLACED -p {PKG}',
+        f'-f 0x20 -a android.intent.action.BOOT_COMPLETED -p {PKG}',
     ):
         dc(f'am broadcast {intent}')
         time.sleep(3)
