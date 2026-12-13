@@ -178,7 +178,10 @@ function doHook() {
           } catch (e) { tried.push('mint:' + String(e).slice(0, 60)); }
         }
         if (hObj === null) { err = 'no handle yet [' + tried.join('|') + ']'; return; }
-        var attempts = [null];
+        // arg5 MUST be a real array — native calls GetArrayLength(arg5)
+        // unconditionally and NULL -> fatal JNI abort. Empty String[0] is safe.
+        var attempts = [Java.cast(Java.array('java.lang.String', []),
+                                  Java.use('java.lang.Object'))];
         try {
           var hdrArr = Java.array('java.lang.String', JSON.parse(hdrsJson));
           attempts.push(Java.cast(hdrArr, Java.use('java.lang.Object')));
