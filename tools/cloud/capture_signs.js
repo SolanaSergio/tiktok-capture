@@ -354,20 +354,25 @@ function doHook() {
         });
         // guest VAs aren't always in /proc/self/maps under redroid —
         // dump 512KB-aligned buckets covering each observed VA instead of
-        // trusting enumerateRanges
+        // trusting enumerateRanges. ctx bucket first (most critical), and
+        // unsigned math — <<19 overflows int32 for VAs >= 0x40000 pages.
         var buckets = {};
         wantList.forEach(function (v) { buckets[v >>> 19] = 1; });
+        var bks = Object.keys(buckets).map(function (k) { return k | 0; });
+        var ctxBk = (hvn >>> 19);
+        bks.sort(function (a, b) {
+          return (a === ctxBk ? -1 : b === ctxBk ? 1 : a - b);
+        });
         var RC = 0x8000, budget = 0x1800000;
-        Object.keys(buckets).forEach(function (bk) {
+        bks.forEach(function (bk) {
           if (budget <= 0) return;
-          var start = (bk | 0) << 19;
-          // center window on the lowest wanted VA in this bucket
+          var start = bk * 0x80000;
           var m = -1;
           wantList.forEach(function (v) {
-            if ((v >>> 19) === (bk | 0) && (m < 0 || v < m)) m = v;
+            if ((v >>> 19) === bk && (m < 0 || v < m)) m = v;
           });
-          if (m >= 0) start = Math.max(start, (m & ~0xfff) - 0x4000);
-          var cap = Math.min(0x80000, budget);
+          if (m >= 0) start = Math.max(start, m - 0x4000);
+          var cap = Math.min(0x40000, budget);
           for (var c2 = 0; c2 < cap; c2 += RC) {
             var n2 = Math.min(RC, cap - c2);
             try {
@@ -381,8 +386,8 @@ function doHook() {
           }
           budget -= cap;
         });
-        send({ ev: 'memdump', msg: 'bucket dump done, ' +
-               Object.keys(buckets).length + ' buckets' });
+        send({ ev: 'memdump', msg: 'bucket dump done, ' + bks.length +
+               ' buckets' });
       }
       // config object + whole .data/.bss (seg2: pv 0x1306c0, size 0xfa7c)
       send({ ev: 'cfg', data: hex(base.add(0x1403e8).readByteArray(0x400)) });
