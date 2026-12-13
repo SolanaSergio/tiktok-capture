@@ -329,10 +329,19 @@ function doHook() {
         // whole-region dump: every rw- mapping containing an observed guest
         // VA (ctx, closure ptrs, registry nodes, handles). Pointer-chasing
         // misses sibling objects — page coverage catches everything.
-        var wants = {};
-        function want(v) { if (v > 0x08000000) wants[(v >>> 12) & 0xfffff] = 1; }
+        var wantList = [];
+        function want(v) { if (v > 0x08000000) wantList.push(v); }
         want(hvn);
         ptrs.forEach(function (p) { want(p.va); });
+        // second level: pointers inside the closure objects we just dumped
+        closed.forEach(function (o) {
+          try {
+            var ob = ptr(o.va);
+            for (var o2 = 0; o2 < 0x100; o2 += 4) {
+              want(r32(ob.add(o2)));
+            }
+          } catch (e) {}
+        });
         nodes.forEach(function (n) {
           [n.addr, n.left, n.right, n.parent, n.key, n.val, n.x18]
             .forEach(function (k) { want(parseInt(k)); });
@@ -343,45 +352,37 @@ function doHook() {
             want(v);
           }
         });
-        try {
-          var ranges = Process.enumerateRanges({ protection: 'r--',
-                                                 coalesce: true });
-          send({ ev: 'memdump', msg: 'scanning ' + ranges.length +
-               ' ranges, ' + Object.keys(wants).length + ' wanted pages' });
-          var budget = 0x1800000, RC = 0x8000;
-          ranges.forEach(function (r) {
-            if (budget <= 0) return;
-            var lo = parseInt(r.base.toString()), hi = lo + r.size;
-            var loPg = -1, hiPg = -1;
-            for (var pg in wants) {
-              var pa = (pg | 0) << 12;
-              if (pa >= lo && pa < hi) {
-                if (loPg < 0 || pa < loPg) loPg = pa;
-                if (pa > hiPg) hiPg = pa;
-              }
-            }
-            if (loPg < 0) return;
-            var start = Math.max(lo, loPg - 0x1000);
-            var cap = Math.min(hi - start, 0x400000, budget);
-            for (var c2 = 0; c2 < cap; c2 += RC) {
-              var n2 = Math.min(RC, cap - c2);
-              try {
-                send({ ev: 'range', base: '0x' + (start + c2).toString(16),
-                       data: hex(r.base.add(start - lo + c2)
-                                 .readByteArray(n2)) });
-              } catch (e2) {
-                send({ ev: 'range', base: '0x' + (start + c2).toString(16),
-                       data: '' });
-              }
-            }
-            budget -= cap;
-            send({ ev: 'memdump', msg: 'range ' + r.base + ' size 0x' +
-                   r.size.toString(16) + ' dumped 0x' + cap.toString(16) +
-                   ' @0x' + start.toString(16) });
+        // guest VAs aren't always in /proc/self/maps under redroid —
+        // dump 512KB-aligned buckets covering each observed VA instead of
+        // trusting enumerateRanges
+        var buckets = {};
+        wantList.forEach(function (v) { buckets[v >>> 19] = 1; });
+        var RC = 0x8000, budget = 0x1800000;
+        Object.keys(buckets).forEach(function (bk) {
+          if (budget <= 0) return;
+          var start = (bk | 0) << 19;
+          // center window on the lowest wanted VA in this bucket
+          var m = -1;
+          wantList.forEach(function (v) {
+            if ((v >>> 19) === (bk | 0) && (m < 0 || v < m)) m = v;
           });
-        } catch (e3) {
-          send({ ev: 'memdump', msg: 'range dump failed: ' + e3 });
-        }
+          if (m >= 0) start = Math.max(start, (m & ~0xfff) - 0x4000);
+          var cap = Math.min(0x80000, budget);
+          for (var c2 = 0; c2 < cap; c2 += RC) {
+            var n2 = Math.min(RC, cap - c2);
+            try {
+              send({ ev: 'range', base: '0x' + (start + c2).toString(16),
+                     data: hex(ptr('0x' + (start + c2).toString(16))
+                               .readByteArray(n2)) });
+            } catch (e2) {
+              send({ ev: 'range', base: '0x' + (start + c2).toString(16),
+                     data: '' });
+            }
+          }
+          budget -= cap;
+        });
+        send({ ev: 'memdump', msg: 'bucket dump done, ' +
+               Object.keys(buckets).length + ' buckets' });
       }
       // config object + whole .data/.bss (seg2: pv 0x1306c0, size 0xfa7c)
       send({ ev: 'cfg', data: hex(base.add(0x1403e8).readByteArray(0x400)) });
