@@ -221,7 +221,124 @@ function doHook() {
     if (err) return { error: err };
     return result;
   };
-  // NOTE: native interception (Interceptor.attach on libc fns like prctl,
+  // ---- guest-memory dump for offline emulation seeding ----
+  // libndk keeps the guest ARM .so image mapped verbatim (file-backed).
+  // Reading it via Memory.readByteArray is safe (no Interceptor = no
+  // agent-mutex deadlock). We dump: opcode->handler registry (std::__tree
+  // at base+0x13f42c), the module ctx a handle points at, the config
+  // object, and the whole .data/.bss segment (globals the service reads).
+  var dumpDone = false;
+  function hex(b) {
+    var u = new Uint8Array(b), s = '';
+    for (var i = 0; i < u.length; i++) s += ('0' + u[i].toString(16)).slice(-2);
+    return s;
+  }
+  function r32(p) { try { return p.readU32(); } catch (e) { return 0; } }
+  function dumpGuest() {
+    if (dumpDone) return;
+    dumpDone = true;
+    try {
+      var base = null;
+      var ranges = Process.enumerateRanges('r--');
+      for (var i = 0; i < ranges.length; i++) {
+        var r = ranges[i];
+        if (r.file && r.file.path &&
+            r.file.path.indexOf('metasec') >= 0 && r.base.and(0xfff).isZero()) {
+          try {
+            var h = new Uint8Array(r.base.readByteArray(0x14));
+            if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c && h[3] === 0x46) {
+              base = r.base; break;
+            }
+          } catch (e) {}
+        }
+      }
+      if (base === null) {
+        // fallback: ARM ELF at a range start containing 'metasec' text
+        for (var i = 0; i < ranges.length; i++) {
+          var r = ranges[i];
+          if (r.size < 0x40000 || !r.base.and(0xfff).isZero()) continue;
+          try {
+            var h = new Uint8Array(r.base.readByteArray(0x40));
+            if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c &&
+                h[3] === 0x46 && h[18] === 0x28 && h[16] === 3) {
+              var s = r.base.readByteArray(0x8000);
+              var u = new Uint8Array(s), found = false;
+              for (var j = 0; j + 8 < u.length; j++) {
+                if (u[j] === 0x6d && u[j+1] === 0x65 && u[j+2] === 0x74 &&
+                    u[j+3] === 0x61 && u[j+4] === 0x73 && u[j+5] === 0x65 &&
+                    u[j+6] === 0x63) { found = true; break; }
+              }
+              if (found) { base = r.base; break; }
+            }
+          } catch (e) {}
+        }
+      }
+      if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
+      send({ ev: 'memdump', msg: 'guest base=' + base });
+      // registry: std::__tree head at bias+0x13f42c; nodes {left@0,right@4,
+      // parent@8,black@0xc,key@0x10,val@0x14}; root=[base+4]
+      var mbase = base.add(0x13f42c);
+      var root = r32(mbase.add(4));
+      var nodes = [], stack = [root], seen = {};
+      function hp32(v) { return '0x' + (v >>> 0).toString(16); }
+      while (stack.length && nodes.length < 64) {
+        var n = stack.pop();
+        if (n === 0 || seen[n]) continue;
+        seen[n] = 1;
+        var np = ptr(hp32(n));
+        var l = r32(np), rr = r32(np.add(4));
+        nodes.push({
+          addr: hp32(n),
+          left: hp32(l), right: hp32(rr),
+          parent: hp32(r32(np.add(8))),
+          key: hp32(r32(np.add(0x10))),
+          val: hp32(r32(np.add(0x14))),
+          x18: hp32(r32(np.add(0x18))),
+        });
+        if (l) stack.push(l);
+        if (rr) stack.push(rr);
+      }
+      send({ ev: 'regmap', base: String(mbase),
+             head0: hp32(r32(mbase)),
+             root: hp32(root), nodes: nodes });
+      // module ctx: first live handle (sign || ctx) -> struct dump
+      var hv = signHandle || ctxHandle || mintedHandle;
+      if (hv !== null) {
+        var hvn = Number(hv);
+        if (hvn < 0) hvn += 0x100000000;  // handles are guest u32 VAs
+        var hp = ptr(hp32(hvn));
+        send({ ev: 'ctx', handle: hv, va: hp32(hvn),
+               data: hex(hp.readByteArray(0x200)) });
+        // one-level pointer closure: dump 0x80B at each plausible guest ptr
+        var ptrs = [];
+        for (var o = 0; o < 0x200; o += 4) {
+          var v = r32(hp.add(o));
+          if (v > 0x08000000 && v < 0xf8000000) ptrs.push({ off: o, va: v });
+        }
+        var closed = [];
+        for (var pi = 0; pi < ptrs.length && pi < 40; pi++) {
+          try {
+            closed.push({ off: ptrs[pi].off, va: hp32(ptrs[pi].va),
+                          data: hex(ptr(hp32(ptrs[pi].va)).readByteArray(0x80)) });
+          } catch (e) {}
+        }
+        send({ ev: 'ctxptrs', handle: hv, objs: closed });
+      }
+      // config object + whole .data/.bss (seg2: pv 0x1306c0, size 0xfa7c)
+      send({ ev: 'cfg', data: hex(base.add(0x1403e8).readByteArray(0x400)) });
+      var seg2 = base.add(0x1306c0), SZ = 0xfa7c, CH = 0x4000;
+      for (var c = 0; c < SZ; c += CH) {
+        var n = Math.min(CH, SZ - c);
+        send({ ev: 'seg2', off: '0x' + c.toString(16),
+               data: hex(seg2.add(c).readByteArray(n)) });
+      }
+      send({ ev: 'memdump', msg: 'done' });
+    } catch (e) {
+      send({ ev: 'memdump', msg: 'failed: ' + e });
+    }
+  }
+
+ 
   // Process.enumerateThreads pollers) DEADLOCKS the spawned process — the
   // app main thread enters a gum trampoline and parks on the agent's own
   // mutex forever (debuggerd shows main inside frida-agent-32.so
@@ -233,6 +350,10 @@ function doHook() {
   // oracle calls don't burn their window on the mint round-trip
   var pm = 0;
   var pmt = setInterval(function () {
+    // once any live handle exists, dump guest state for offline emulation
+    if (signHandle !== null || ctxHandle !== null || mintedHandle !== null) {
+      try { dumpGuest(); } catch (e) {}
+    }
     if (mintedHandle !== null) { clearInterval(pmt); return; }
     if (ctxHandle === null) { if (++pm > 60) clearInterval(pmt); return; }
     Java.perform(function () {
