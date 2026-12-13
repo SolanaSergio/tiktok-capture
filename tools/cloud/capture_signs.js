@@ -231,6 +231,43 @@ function doHook() {
     send({ ev: 'hook', msg: 'thread-freeze setup failed: ' + e });
   }
 
+  // native-level freezer: lynx-card-servi is a pthread — invisible to the
+  // Java Thread.start hook. SIGSTOP any thread matching the crash names the
+  // moment it self-names (prctl) and as a polling fallback.
+  var BADN = /lynx|skity|krypton|clay|animax|ttvesdk|effect/i;
+  var frozen = {};
+  var myPid = Process.id;
+  var tgkill = null, gettid = null;
+  try {
+    tgkill = new NativeFunction(Module.getExportByName('libc.so', 'tgkill'),
+                                'int', ['int', 'int', 'int']);
+    gettid = new NativeFunction(Module.getExportByName('libc.so', 'gettid'),
+                                'int', []);
+  } catch (e) { send({ ev: 'hook', msg: 'native freezer syscalls: ' + e }); }
+  function freezeTid(tid, nm) {
+    if (tgkill === null || frozen[tid]) return;
+    tgkill(myPid, tid, 19 /* SIGSTOP */);
+    frozen[tid] = 1;
+    send({ ev: 'hook', msg: 'SIGSTOP ' + nm + ' tid=' + tid });
+  }
+  try {
+    Interceptor.attach(Module.getExportByName('libc.so', 'prctl'), {
+      onEnter: function (a) {
+        if (a[0].toInt32() === 15 /* PR_SET_NAME */) {
+          var n = a[1].readCString();
+          if (n && BADN.test(n)) freezeTid(gettid(), n);
+        }
+      }
+    });
+  } catch (e) { send({ ev: 'hook', msg: 'prctl hook: ' + e }); }
+  setInterval(function () {
+    try {
+      Process.enumerateThreads().forEach(function (t) {
+        if (t.name && BADN.test(t.name)) freezeTid(t.id, t.name);
+      });
+    } catch (e) {}
+  }, 60);
+
   // pre-mint once a ctx handle exists (natural traffic supplies it) so
   // oracle calls don't burn their window on the mint round-trip
   var pm = 0;
