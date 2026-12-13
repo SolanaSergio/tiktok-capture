@@ -48,7 +48,7 @@ Java.perform(function () {
   // runnable never runs under any translator.
   try {
     var T = Java.use('java.lang.Thread');
-    var BAD = /lynx|skity|krypton|clay|animax|ttvesdk|effect/i;
+    var BAD = /lynx-card/i;
     var doomed = {};
     T.setName.implementation = function (n) {
       var r = this.setName(n);
@@ -234,7 +234,7 @@ function doHook() {
   // native-level freezer: lynx-card-servi is a pthread — invisible to the
   // Java Thread.start hook. SIGSTOP any thread matching the crash names the
   // moment it self-names (prctl) and as a polling fallback.
-  var BADN = /lynx|skity|krypton|clay|animax|ttvesdk|effect/i;
+  var BADN = /lynx-card/i;
   var frozen = {};
   var myPid = Process.id;
   var tgkill = null, gettid = null;
