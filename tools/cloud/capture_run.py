@@ -4,7 +4,7 @@
 # Device commands: `docker exec` into the redroid container by default, or
 # `adb shell` when DC=adb (Android-emulator backend).
 # usage: DC=adb|docker capture_run.py [seconds]
-import frida, json, sys, time, subprocess, os
+import frida, json, sys, time, subprocess, os, threading
 
 PKG = 'com.ss.android.ugc.tiktok.pro'
 OUT = 'capture.jsonl'
@@ -197,12 +197,26 @@ def main():
             print('[!] detached during probes', flush=True)
             break
         tag, u, h = pending[0]
-        try:
-            res = script.exports.sign(u, h)
-        except Exception as e:
-            print(f'[!] oracle {tag} rpc err: {str(e)[:80]}', flush=True)
+        # the RPC is synchronous with no timeout — a blocking invoke inside the
+        # app would hang forever, so run it in a thread and give up after 15s
+        box = {}
+        def _call():
+            try:
+                box['res'] = script.exports.sign(u, h)
+            except Exception as e:
+                box['exc'] = e
+        t = threading.Thread(target=_call, daemon=True)
+        t.start()
+        t.join(15)
+        if t.is_alive():
+            print(f'[!] oracle {tag} rpc timeout (invoke blocked)', flush=True)
+            pending.pop(0)  # don't retry a call that deadlocks the target
+            continue
+        if 'exc' in box:
+            print(f'[!] oracle {tag} rpc err: {str(box["exc"])[:80]}', flush=True)
             time.sleep(0.3)
             continue
+        res = box['res']
         line = json.dumps({'ev': 'oracle', 'tag': tag, 'url': u, 'res': res})
         print(line[:2000], flush=True)
         f.write(line + '\n')
