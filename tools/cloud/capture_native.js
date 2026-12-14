@@ -646,9 +646,9 @@ function installMetaTaps(base) {
         // GLOBAL ref (local dies with the frame) + the JavaVM — natural
         // calls often never return (process dies mid-call), so the
         // oracle cannot rely on an onLeave ever firing.
-        if (ORACLE.gcls === undefined || ORACLE.vm === null) {
+        if (!ORACLE.gcls || ORACLE.vm === null) {
           try {
-            if (ORACLE.gcls === undefined && ORACLE.cCls !== undefined) {
+            if (!ORACLE.gcls && ORACLE.cCls !== undefined) {
               var gr = jcall(21, 'pointer', ['pointer', 'pointer']); // NewGlobalRef
               if (gr !== null) {
                 var g = gr(env, ptr(ORACLE.cCls.toString()));
@@ -732,7 +732,7 @@ function installMetaTaps(base) {
   var oraPoll = setInterval(function () {
     try {
       if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
-      if (ORACLE.vm === null || ORACLE.gcls === undefined) return;
+      if (!ORACLE.vm) return;
       if (ORACLE.firstSeen === undefined ||
           Date.now() - ORACLE.firstSeen < 2000) return;
       ORACLE.busy = true;
@@ -761,6 +761,10 @@ function installMetaTaps(base) {
       } catch (e) {}
       send({ ev: 'oracle', step: 'deferred-trigger',
              env: env2.toString(), cls: String(cls2) });
+      if (!cls2) {
+        send({ ev: 'oracle', step: 'cls-unavailable' });
+        return;      // piggyback path may still run the oracle
+      }
       try { runOracle(env2, cls2); } catch (e) {
         send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
       }
