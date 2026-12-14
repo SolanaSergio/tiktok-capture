@@ -426,10 +426,10 @@ function installMetaTaps(base) {
   function emptyStrArr(env) {
     try {
       var fc = jcall(6, 'pointer', ['pointer', 'pointer']);  // FindClass
-      var ca = fc(env, Memory.allocUtf8String('[Ljava/lang/String;'));
+      var sc = fc(env, Memory.allocUtf8String('java/lang/String'));
       var na = jcall(172, 'pointer',
-                     ['pointer', 'pointer', 'int', 'pointer']);
-      return na(env, ca, 0, NULL);                            // NewObjectArray
+                     ['pointer', 'int', 'pointer', 'pointer']);
+      return na(env, 0, sc, NULL);      // NewObjectArray(len, elemClass, init)
     } catch (e) { return null; }
   }
   function P(x) { return (x === null || x === undefined) ? NULL : x; }
