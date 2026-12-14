@@ -204,6 +204,9 @@ def main():
                     ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                     if ok:
                         sess = r
+                        print(f'   attached pid {pid} via {dev} '
+                              f'exe={dc(f"readlink /proc/{pid}/exe")}',
+                              flush=True)
                         break
                     print(f'   attach: {str(r)[:80]}', flush=True)
                 if sess:

@@ -103,6 +103,9 @@ if [ -d apk ]; then
     DC_TIMEOUT=120 dc "$PM install-commit $SID"
   fi
   dc "pm list packages | grep -i tiktok"
+  echo "== abi selection =="
+  dc "dumpsys package $PKG | grep -iE 'primaryCpuAbi|secondaryCpuAbi|legacyNative|cpuAbi'"
+  dc "ls -la /data/app/*/lib 2>/dev/null | head -12"
 else
   echo "   no ./apk dir"
 fi
