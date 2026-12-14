@@ -71,6 +71,14 @@ function desc(o) {
   }
 }
 
+function frameOf(a) {
+  try {
+    var m = Process.findModuleByAddress(a);
+    if (m !== null) return m.name + '+' + a.sub(m.base).toString(16);
+  } catch (e) {}
+  return a.toString();
+}
+
 Java.perform(function () {
   // crash-vector suppression: every app .so except libmetasec_ov.so is
   // zoin-delivered; until the download lands, lynx/krypton service threads
@@ -132,7 +140,14 @@ Java.perform(function () {
           // (fd reuse without visible close was misattributing payloads)
           if (this.p !== null) {
             fMap[fd] = this.p;
-            send({ ev: 'fio', op: 'open', path: this.p, fd: fd });
+            var ev = { ev: 'fio', op: 'open', path: this.p, fd: fd };
+            if (/\.ms[pf]/.test(this.p)) {
+              try {
+                ev.bt = Thread.backtrace(this.context, Backtracer.ACCURATE)
+                  .map(function (a) { return frameOf(a); }).slice(0, 10);
+              } catch (e) {}
+            }
+            send(ev);
           } else if (fMap[fd] !== undefined) {
             delete fMap[fd];
           }
@@ -278,7 +293,14 @@ function doHook() {
           args.push((a !== null && typeof a === 'object') ? desc(a) : a);
         }
         var ret = ov.apply(this, arguments);
-        send({ ev: 'msb', ts: Date.now(), args: args, ret: desc(ret) });
+        var ev = { ev: 'msb', ts: Date.now(), args: args, ret: desc(ret) };
+        if (arguments[0] === 0x10003 || arguments[0] === 65539) {
+          try {
+            ev.bt = Thread.backtrace(this.context, Backtracer.FUZZY)
+              .map(function (a) { return frameOf(a); }).slice(0, 12);
+          } catch (e) {}
+        }
+        send(ev);
         return ret;
       };
     });
@@ -401,14 +423,14 @@ function doHook() {
     Java.perform(function () {
       var skip = {'ms.bd.o.k': 1, 'com.bytedance.mobsec.metasec.ov.MS': 1,
                   'java.lang.Thread': 1};
-      var re = /com\.bytedance\.(mobsec|dmtsec)|secapi|MSJavaCpp|ms\.bd\.|DmtSec|SecApi|X\.0Arm|X\.0BnU/i;
+      var re = /mobsec|metasec|matrix|DmtSec|SecApi|X\.0Arm|X\.0BnU|TTNet/i;
       var classes = Java.enumerateLoadedClassesSync().filter(function (c) {
         return re.test(c) && c.indexOf('android.') !== 0 &&
-               c.indexOf('java.') !== 0 && c.indexOf('[L') !== 0 && !skip[c];
+               c.indexOf('java.') !== 0 && !skip[c];
       });
       send({ ev: 'fam', msg: 'matched ' + classes.length + ' classes',
              classes: classes });
-      classes.forEach(function (cn) { try {
+      classes.forEach(function (cn) {
         var cls;
         try { cls = Java.use(cn); } catch (e) { return; }
         var ms;
@@ -448,9 +470,7 @@ function doHook() {
           } catch (e) {}
         });
         send({ ev: 'fam', msg: 'hooked ' + n + ' methods on ' + cn });
-      } catch (e) {
-        send({ ev: 'fam', msg: 'hook failed on ' + cn + ': ' + e });
-      }});
+      });
     });
   }
   rpc.exports.hookfamily = function () { famHooked = false; hookFamily(); };
@@ -503,33 +523,7 @@ function doHook() {
       }
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
-      // crypto tap: hook every fn the crypto descriptor points at +
-      // the XTEA core — whichever path .msp decrypt rides, we catch
-      // (key, input, mode, rounds) live.
-      function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
-      var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
-                   0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
-      CT_VA.forEach(function (va) {
-        try {
-          Interceptor.attach(base.add(va), {
-            onEnter: function (x) {
-              var k = null, inp = null;
-              try { k = hdr(ptr(x[0].toString())); } catch (e) {}
-              try { inp = hdr(ptr(x[2].toString())); } catch (e) {}
-              var st = [];
-              try {
-                var sp = this.context.sp;
-                for (var i = 0; i < 4; i++) st.push(r32(sp.add(4 * i)));
-              } catch (e) {}
-              send({ ev: 'cryptap', va: va,
-                     r: [x[0].toString(), x[1].toString(), x[2].toString(),
-                         x[3].toString()],
-                     key: k, inp: inp, st: st.map(String) });
-            }
-          });
-        } catch (e) {}
-      });
-      send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
+      hookFamily();
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
@@ -621,12 +615,6 @@ function doHook() {
         var wantList = [];
         function want(v) { if (v > 0x08000000) wantList.push(v); }
         want(hvn);
-        // regmap head struct's own fields — the opcode->handler tree and
-        // module descriptors live behind these heap pointers
-        for (var mo = 0; mo < 0x40; mo += 4) {
-          var mv = r32(mbase.add(mo));
-          if (mv > 0x08000000) want(mv);
-        }
         ptrs.forEach(function (p) { want(p.va); });
         // second level: pointers inside the closure objects we just dumped
         closed.forEach(function (o) {
@@ -685,11 +673,6 @@ function doHook() {
                ' buckets' });
       }
       send({ ev: 'memdump', msg: 'done' });
-      // LAST: family hooks can kill the process (hooking clinit-heavy
-      // classes crashes it) — run after every byte of state is dumped
-      try { hookFamily(); } catch (e) {
-        send({ ev: 'fam', msg: 'hookFamily failed: ' + e });
-      }
     } catch (e) {
       send({ ev: 'memdump', msg: 'failed: ' + e });
     }
