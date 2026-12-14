@@ -432,6 +432,7 @@ function installMetaTaps(base) {
       return na(env, ca, 0, NULL);                            // NewObjectArray
     } catch (e) { return null; }
   }
+  function P(x) { return (x === null || x === undefined) ? NULL : x; }
   function jarrDec(env, arr) {
     if (arr === null || arr.isNull()) return null;
     var gl = jcall(171, 'int', ['pointer', 'pointer']);
@@ -560,7 +561,7 @@ function installMetaTaps(base) {
         for (var i = 0; i < urls.length; i++) {
           try {
             var r4 = msA(env, cls, 0x3000001, 0, hval,
-                         newJStr(env, urls[i]), empty);
+                         P(newJStr(env, urls[i])), P(empty));
             send({ ev: 'oracle', step: 'sign', url: urls[i],
                    hdrs: jarrDec(env, r4) });
           } catch (e) {
