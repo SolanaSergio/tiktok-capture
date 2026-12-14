@@ -73,6 +73,63 @@ Java.perform(function () {
     send({ ev: 'hook', msg: 'thread-suppress hook failed: ' + e });
   }
 
+  // native file-op tap: under ndk translation the guest's ARM syscalls
+  // route through host x86 bionic, so libc open/openat/read/write
+  // intercepts see metasec's .msf3_/sdi_v2/msdata traffic. path-filtered
+  // to keep volume down; fd->path map lets us log payload heads.
+  try {
+    var PATH_RE = /(\.ms|msf|sdi|msdata|metasec|secdevice)/i;
+    var fMap = {};          // fd -> path (interesting files only)
+    var fLogged = 0;
+    function rdPath(p) {
+      try { return p.readCString(); } catch (e) { return null; }
+    }
+    function pathOk(s) { return s !== null && PATH_RE.test(s); }
+    ['openat', '__openat', 'open', '__open'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      var pathArg = (nm.indexOf('openat') >= 0) ? 1 : 0;
+      Interceptor.attach(a, {
+        onEnter: function (x) {
+          var s = rdPath(x[pathArg]);
+          if (pathOk(s)) this.p = s;
+        },
+        onLeave: function (r) {
+          if (this.p === undefined) return;
+          var fd = r.toInt32();
+          if (fd >= 0) {
+            fMap[fd] = this.p;
+            send({ ev: 'fio', op: 'open', path: this.p, fd: fd });
+          }
+        }
+      });
+    });
+    ['read', 'write'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onEnter: function (x) {
+          var fd = x[0].toInt32();
+          if (fMap[fd] === undefined || fLogged > 300) return;
+          var n = x[2].toInt32();
+          if (n > 0x4000) n = 0x4000;
+          this.h = null;
+          try { this.h = hex(x[1].readByteArray(Math.min(n, 96))); } catch (e) {}
+          this.f = fd; this.n = n;
+        },
+        onLeave: function (r) {
+          if (this.f === undefined) return;
+          fLogged++;
+          send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
+                 n: this.n, ret: r.toInt32(), head: this.h });
+        }
+      });
+    });
+    send({ ev: 'hook', msg: 'fio tap installed' });
+  } catch (e) {
+    send({ ev: 'hook', msg: 'fio tap failed: ' + e });
+  }
+
   // metasec classes load during splash — poll until available instead of
   // dying on a too-early attach
   function tryHook(tries) {
