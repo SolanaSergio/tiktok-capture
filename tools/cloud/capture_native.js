@@ -221,6 +221,9 @@ function installMetaTaps(base) {
                  r: [x[0].toString(), x[1].toString(), x[2].toString(),
                      x[3].toString()],
                  key: k, inp: inp, st: st.map(String) });
+          // cryptap hits only ever run on metasec threads — oracle
+          // trigger (no-op until vm+gcls captured, gated after that)
+          tryWorkerOracle();
         }
       });
     } catch (e) {}
@@ -371,26 +374,11 @@ function installMetaTaps(base) {
           ev.a = [x[0].toString(), x[1].toString(), x[2].toString()];
         }
         send(ev);
-        // worker-thread oracle: .msdata openat runs ON the metasec
-        // worker thread — it carries the TLS the dispatch needs (a
-        // frida-attached thread faults inside msA). GetEnv yields the
-        // live JNIEnv of THIS app thread; gcls is a real global ref.
+        // worker-thread oracle trigger (see tryWorkerOracle): .msdata
+        // openat runs on a metasec thread whose TLS the dispatch needs
         if (this.path !== undefined && this.path !== null &&
-            /msdata|mssdk/.test(this.path) &&
-            !ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
-            ORACLE.vm !== null && ORACLE.gcls) {
-          try {
-            var ge2 = new NativeFunction(
-              ORACLE.vm.readPointer().add(6 * 4).readPointer(),
-              'int', ['pointer', 'pointer', 'int']);
-            var es2 = Memory.alloc(8);
-            if (ge2(ORACLE.vm, es2, 0x10006) === 0) {
-              var env3 = es2.readPointer();
-              send({ ev: 'oracle', step: 'worker-trigger',
-                     env: env3.toString() });
-              runOracle(env3, ORACLE.gcls);
-            }
-          } catch (e) {}
+            /msdata|mssdk/.test(this.path)) {
+          tryWorkerOracle();
         }
       },
       onLeave: function (r) {
@@ -639,6 +627,25 @@ function installMetaTaps(base) {
     ORACLE.busy = false;
     ORACLE.tried = true;
   }
+  // worker-thread trigger: call msA on an app's own metasec thread
+  // (svctap .msdata opens / cryptap hits run on it) — its TLS is what
+  // the dispatch needs. GetEnv yields the thread's live JNIEnv.
+  function tryWorkerOracle() {
+    try {
+      if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
+      if (ORACLE.vm === null || !ORACLE.gcls) return;
+      var ge2 = new NativeFunction(
+        ORACLE.vm.readPointer().add(6 * 4).readPointer(),
+        'int', ['pointer', 'pointer', 'int']);
+      var es2 = Memory.alloc(8);
+      if (ge2(ORACLE.vm, es2, 0x10006) === 0) {
+        var env3 = es2.readPointer();
+        send({ ev: 'oracle', step: 'worker-trigger',
+               env: env3.toString() });
+        runOracle(env3, ORACLE.gcls);
+      }
+    } catch (e) {}
+  }
   try {
     // 0xb88c1 = MS.a JNI entry as a MODULE OFFSET (Thumb bit in bit0).
     // The original tap used base.add(0xcc748c1) — that's the EMULATOR VA
@@ -746,51 +753,11 @@ function installMetaTaps(base) {
     send({ ev: 'ka', msg: 'jni-entry tap installed' });
   } catch (e) { send({ ev: 'ka', msg: 'jni-entry tap failed: ' + e }); }
 
-  // deferred oracle: runs on frida's JS thread via its OWN attached
-  // JNIEnv — natural ka calls routinely die mid-flight (process death),
-  // so onLeave is not a reliable trigger. Waits 3s after first ka so a
-  // real onLeave piggyback (proven path) wins if it ever fires.
-  var oraPoll = setInterval(function () {
-    try {
-      if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
-      if (!ORACLE.vm) return;
-      if (ORACLE.firstSeen === undefined ||
-          Date.now() - ORACLE.firstSeen < 2000) return;
-      ORACLE.busy = true;
-      var vmtab = ORACLE.vm.readPointer();
-      // JavaVM vtable: [3]=DestroyJavaVM [4]=AttachCurrentThread
-      var attach = new NativeFunction(vmtab.add(16).readPointer(),
-                             'int', ['pointer', 'pointer', 'pointer']);
-      var eslot = Memory.alloc(8);
-      var rc = attach(ORACLE.vm, eslot, NULL);
-      ORACLE.busy = false;
-      if (rc !== 0) {
-        send({ ev: 'oracle', step: 'attach-fail', rc: rc });
-        ORACLE.tried = true;
-        return;
-      }
-      var env2 = eslot.readPointer();
-      // jclass via FindClass on OUR thread — global-ref capture of the
-      // native-frame local was unreliable (arrived null downstream)
-      var cls2 = ORACLE.gcls;
-      try {
-        var fcf = jcall(6, 'pointer', ['pointer', 'pointer']);
-        if (fcf !== null) {
-          var c2 = fcf(env2, Memory.allocUtf8String('ms/bd/o/k'));
-          if (c2 !== null && !c2.isNull()) cls2 = c2;
-        }
-      } catch (e) {}
-      send({ ev: 'oracle', step: 'deferred-trigger',
-             env: env2.toString(), cls: String(cls2) });
-      if (!cls2) {
-        send({ ev: 'oracle', step: 'cls-unavailable' });
-        return;      // piggyback path may still run the oracle
-      }
-      try { runOracle(env2, cls2); } catch (e) {
-        send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
-      }
-    } catch (e) {}
-  }, 1000);
+  // NOTE: the deferred frida-JS-thread oracle is RETIRED — it attaches
+  // via AttachCurrentThread fine, but every msA call faults: metasec's
+  // dispatch needs TLS only present on the app's own threads. The
+  // working triggers are: (a) worker-thread .msdata openat + GetEnv in
+  // svctap onEnter, (b) natural-call onLeave piggyback.
 
   // sign-path tap: 0x3000001 handler (0x34e08) + its direct callees —
   // sign windows produce ZERO hits on cryptap/xgtap/plttap, so the Argus/
