@@ -385,7 +385,8 @@ function installMetaTaps(base) {
     send({ ev: 'svctap', msg: 'installed' });
   } catch (e) { send({ ev: 'svctap', msg: 'failed: ' + e }); }
 
-  // JNI-entry tap: EVERY k.a() op passes through base+0xcc748c1 with
+  // JNI-entry tap: EVERY k.a() op passes through MS.a at module offset
+  // 0xb88c1 (emu VA 0xcc748c1 − emu BASE 0x0CBBC000) with
   // (env, cls, jint op, jint 0, jlong handle, jstring, jobject). Java
   // bridge is dead on this stack, so this IS the ka/msb log — op in r2,
   // 64-bit handle + jstring + jobject on the stack. env fns decode the
@@ -414,7 +415,11 @@ function installMetaTaps(base) {
     } catch (e) { return null; }
   }
   try {
-    Interceptor.attach(base.add(0xcc748c1), {
+    // 0xb88c1 = MS.a JNI entry as a MODULE OFFSET (Thumb bit in bit0).
+    // The original tap used base.add(0xcc748c1) — that's the EMULATOR VA
+    // (BASE 0x0CBBC000 + 0xB88C1), never rebased: it hooked a random page
+    // ~213MB past the module, which "installed" but never fired.
+    Interceptor.attach(base.add(0xb88c1), {
       onEnter: function (x) {
         var sp = this.context.sp;
         var lo = nr32(sp), hi = nr32(sp.add(4));
