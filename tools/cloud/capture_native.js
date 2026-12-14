@@ -457,6 +457,7 @@ function installMetaTaps(base) {
   // faults, so the trap site is identified either way.
   var ORACLE = { ran: false, busy: false, vm: null, gcls: null,
                  env0: null, tried: false };
+  var INSIGN = 0;   // >0 while a 0x3000001 call is in flight
   try {
     Process.setExceptionHandler(function (d) {
       try {
@@ -639,6 +640,7 @@ function installMetaTaps(base) {
           try { jniTab = env.readPointer(); } catch (e) {}
         }
         var s = jstr.isNull() ? null : jstrRead(env, jstr);
+        if (ORACLE.cOp === 0x3000001) INSIGN++;
         send({ ev: 'ka', op: ORACLE.cOp,
                i1: this.context.r3.toInt32(),
                handle: String(handle), hhex: '0x' + handle.toString(16),
@@ -646,6 +648,7 @@ function installMetaTaps(base) {
                at: offOf(this.context.lr) });
       },
       onLeave: function (r) {
+        if (ORACLE.cOp === 0x3000001 && INSIGN > 0) INSIGN--;
         // decode String[] / Long returns via env fns (vtable idx 171/173/169)
         var env = ORACLE.cEnv;
         var out = { ev: 'ka-ret', ret: r.toString() };
@@ -691,6 +694,48 @@ function installMetaTaps(base) {
     });
     send({ ev: 'ka', msg: 'jni-entry tap installed' });
   } catch (e) { send({ ev: 'ka', msg: 'jni-entry tap failed: ' + e }); }
+
+  // sign-path tap: 0x3000001 handler (0x34e08) + its direct callees —
+  // sign windows produce ZERO hits on cryptap/xgtap/plttap, so the Argus/
+  // gorgon producer is located by seeing which of these fire. All Thumb.
+  try {
+    var SIGNSITES = [0x34e08, 0x34e9c, 0x614d0, 0xd1930, 0xd0c88,
+                     0xd0bb0, 0xd03e0, 0xd0488, 0x2a9a0, 0xd047c, 0xdcdfa];
+    SIGNSITES.forEach(function (off) {
+      try {
+        Interceptor.attach(base.add(off | 1), {
+          onEnter: function () {
+            send({ ev: 'signtap', off: '0x' + off.toString(16),
+                   lr: offOf(this.context.lr),
+                   a: [String(this.context.r0), String(this.context.r1),
+                       String(this.context.r2), String(this.context.r3)] });
+          }
+        });
+      } catch (e) {
+        send({ ev: 'signtap', off: '0x' + off.toString(16),
+               msg: 'install failed: ' + e });
+      }
+    });
+    // memcpy/memset/sprintf only while a sign call is in flight — catches
+    // the ciphertext copy + hex-encode writes, lr names the producer.
+    var SIGNMEM = { memcpy: 0x13d70, memset: 0x13c68, sprintf: 0x13cbc };
+    Object.keys(SIGNMEM).forEach(function (nm) {
+      try {
+        Interceptor.attach(base.add(SIGNMEM[nm]), {
+          onEnter: function (x) {
+            if (INSIGN <= 0) return;
+            var h = null;
+            try { h = nhex(x[1].readByteArray(Math.min(x[2].toInt32(), 48))); }
+            catch (e) {}
+            send({ ev: 'signtap', fn: nm, lr: offOf(this.context.lr),
+                   dst: x[0].toString(), n: x[2] ? x[2].toInt32() : 0,
+                   src_head: h });
+          }
+        });
+      } catch (e) {}
+    });
+    send({ ev: 'signtap', msg: 'installed' });
+  } catch (e) { send({ ev: 'signtap', msg: 'failed: ' + e }); }
 
   // registry head + nodes (raw, decoded offline)
   try {
