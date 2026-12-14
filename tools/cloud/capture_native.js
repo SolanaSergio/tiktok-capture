@@ -417,12 +417,12 @@ function installMetaTaps(base) {
   function newJStr(env, s) {
     var f = jcall(167, 'pointer', ['pointer', 'pointer']);  // NewStringUTF
     if (f === null) return null;
-    return f(env, Memory.allocAnsiString(s));
+    return f(env, Memory.allocUtf8String(s));
   }
   function emptyStrArr(env) {
     try {
       var fc = jcall(6, 'pointer', ['pointer', 'pointer']);  // FindClass
-      var ca = fc(env, Memory.allocAnsiString('[Ljava/lang/String;'));
+      var ca = fc(env, Memory.allocUtf8String('[Ljava/lang/String;'));
       var na = jcall(172, 'pointer',
                      ['pointer', 'pointer', 'int', 'pointer']);
       return na(env, ca, 0, NULL);                            // NewObjectArray
