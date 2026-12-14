@@ -414,6 +414,114 @@ function installMetaTaps(base) {
       return s;
     } catch (e) { return null; }
   }
+  function newJStr(env, s) {
+    var f = jcall(167, 'pointer', ['pointer', 'pointer']);  // NewStringUTF
+    if (f === null) return null;
+    return f(env, Memory.allocAnsiString(s));
+  }
+  function emptyStrArr(env) {
+    try {
+      var fc = jcall(6, 'pointer', ['pointer', 'pointer']);  // FindClass
+      var ca = fc(env, Memory.allocAnsiString('[Ljava/lang/String;'));
+      var na = jcall(172, 'pointer',
+                     ['pointer', 'pointer', 'int', 'pointer', 'pointer']);
+      return na(env, ca, 0, NULL);                            // NewObjectArray
+    } catch (e) { return null; }
+  }
+  function jarrDec(env, arr) {
+    if (arr === null || arr.isNull()) return null;
+    var gl = jcall(171, 'int', ['pointer', 'pointer']);
+    var ge = jcall(173, 'pointer', ['pointer', 'pointer', 'int']);
+    if (gl === null || ge === null) return null;
+    var n = gl(env, arr);
+    if (n < 0 || n > 64) return null;
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(jstrRead(env, ge(env, arr, i)));
+    return out;
+  }
+  // ---- inline native oracle ----
+  // The app dies ~12 s into every ARM cycle (ChromiumNet SIGILL from the
+  // never-delivered zoin libs) and natural sign traffic needs ~350 s of
+  // uptime (first 0x3000001 landed at t+354.6 s on x86) — so natural
+  // capture is impossible on redroid-arm. Instead, piggyback on the FIRST
+  // natural MS.a call (correct thread + JNIEnv; the frida Java bridge is
+  // dead here, so there is no other thread-safe way in) and drive a
+  // controlled k.a matrix: 0x4000001 init -> 0x4000002 handle mint ->
+  // 0x3000001 sign xN. The sign calls hit the xgtap pins (xg12 entry,
+  // ctx scalars, ticket builders) — Phase 1.
+  var ORACLE = { ran: false, busy: false };
+  var ORA_INIT_JSON =
+    '["473824","","","25jAfF+eK2eU7n1mqhjI7+AUOsdZTP6s9hTqGk4+2DdiXrgs' +
+    'tkhCs0OebHcS7lkcAPbMHTV1/W5mfBfQVEYwEbBGSdflAkK9yA2rdGwUlealrd6EO' +
+    'HVblFLC9zpuvJ5MS93YHTLHAwGUa+nYTObs8N3Vs6Y4iUJvj1w1SOVUMylxaxmgt+' +
+    'x+IOi1u43GYcmORkwDdh4DwxMaaDSY246GQH1JBW3hfM0bFZqmoC2gAiCil2gXmfs' +
+    'nprzRbW5e3TyzjzbtSuYZsFXDl2wBmkGD0ODQkPfTks407DHtLPEdB0NiiGjSdGJZ' +
+    'cRE6eX689ScV4DWByKIZi8vxElFfb4fO5Bo9/sfV/XNtRb7pOTd7a72OoBiTHbl4Z' +
+    'wcPjcuueM2/NB0pexjAP0OH7vx7UjXemDlGezk=","v05.03.04-alpha.2","goo' +
+    'gleplay","","","","","0","0","5",[],["ms_settings_android","5d3a57' +
+    '922d5da57e49f3625d79d0d4669632612f6582c496d8487843468bbb85fcbe5f7' +
+    '1fde92348b08d9efdd9971c3040dcbab55c2b2843"]]';
+  function oraUrls() {
+    var fx = '&_rticket=' + Math.floor(Date.now() / 1000) + '000';
+    var b = 'https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/user/' +
+            '?device_platform=android&aid=473824';
+    return [
+      b + fx,            // S1
+      b + fx,            // S2 (byte-identical -> determinism / nonce check)
+      b + fx + '&z=0',   // V1 (single-char mutation -> avalanche)
+      'https://api16-normal-c-useast2a.tiktokv.com/aweme/v1/feed/' +
+        '?device_platform=android&aid=473824' + fx,   // C1 (different path)
+      'https://api-boot.tiktokv.com/tiktok/v1/hybrid/ab/' +
+        '?device_platform=android&aid=473824' + fx,  // C2 (different host)
+      b + fx + '&z=1'    // V2
+    ];
+  }
+  function runOracle(env, cls) {
+    if (ORACLE.busy || ORACLE.ran) return;
+    ORACLE.busy = true;
+    try {
+      var msA = new NativeFunction(base.add(0xb88c1), 'pointer',
+          ['pointer', 'pointer', 'int', 'int', 'uint64', 'pointer',
+           'pointer']);
+      // 1. JSON init (natural 0x4000001 shape — aid + b64 seed array)
+      var r1 = msA(env, cls, 0x4000001, 0, 0,
+                   newJStr(env, ORA_INIT_JSON), NULL);
+      send({ ev: 'oracle', step: 'init', ret: String(r1) });
+      // 2. mint the sign handle (natural: 0x4000002 '473824' -> boxed Long)
+      var r2 = msA(env, cls, 0x4000002, 0, 0,
+                   newJStr(env, '473824'), NULL);
+      // java.lang.Long on ART32: 4B klass + 4B lock, then long value @ +8
+      var hval = 0;
+      try { hval = r2.add(8).readS64(); } catch (e) {}
+      send({ ev: 'oracle', step: 'mint', ret: String(r2),
+             handle: String(hval),
+             h64: '0x' + (hval >>> 0).toString(16) +
+                  ((hval / 0x100000000) | 0).toString(16) });
+      if (!hval && !r2.isNull()) {
+        send({ ev: 'oracle', step: 'note',
+               msg: 'handle field @+8 read as 0 — layout guess may be off' });
+      }
+      // 3. controlled sign matrix
+      var urls = oraUrls();
+      var empty = emptyStrArr(env);
+      for (var i = 0; i < urls.length; i++) {
+        try {
+          var r3 = msA(env, cls, 0x3000001, 0, hval,
+                       newJStr(env, urls[i]), empty);
+          send({ ev: 'oracle', step: 'sign', url: urls[i],
+                 hdrs: jarrDec(env, r3) });
+        } catch (e) {
+          send({ ev: 'oracle', step: 'sign-err', url: urls[i],
+                 err: String(e) });
+        }
+      }
+      ORACLE.ran = true;
+      send({ ev: 'oracle', step: 'done' });
+    } catch (e) {
+      send({ ev: 'oracle', step: 'error', err: String(e) });
+    }
+    ORACLE.busy = false;
+  }
   try {
     // 0xb88c1 = MS.a JNI entry as a MODULE OFFSET (Thumb bit in bit0).
     // The original tap used base.add(0xcc748c1) — that's the EMULATOR VA
@@ -437,6 +545,13 @@ function installMetaTaps(base) {
                handle: String(handle), hhex: '0x' + handle.toString(16),
                str: s, jobj: jobj.toString(),
                at: offOf(this.context.lr) });
+        // piggyback: first natural call = the only thread-safe window to
+        // drive the controlled matrix (Java bridge dead on this backend)
+        if (!ORACLE.ran && !ORACLE.busy) {
+          try { runOracle(x[0], x[1]); } catch (e) {
+            send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
+          }
+        }
       },
       onLeave: function (r) {
         // decode String[] / Long returns via env fns (vtable idx 171/173/169)

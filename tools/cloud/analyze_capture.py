@@ -103,6 +103,13 @@ def summarize(path, want_xg12=False):
                      'handle': k.get('handle'), 'hdrs': hdrs})
     S['sign_calls'] = len(signs)
 
+    # ---- oracle (inline native sign matrix on redroid-arm) ----
+    orc = [r for r in rows if r.get('ev') == 'oracle']
+    if orc:
+        steps = collections.Counter(r.get('step') for r in orc)
+        S['oracle_steps'] = dict(steps)
+        S['_oracle'] = orc[:40]
+
     # ---- xgtap: the Phase-1 pins ----
     xg = [r for r in rows if r.get('ev') == 'xgtap']
     xg_sites = collections.Counter(r.get('site') or ('msg:' + str(r.get('msg')))
@@ -224,6 +231,14 @@ def report(path, S, out):
         print(f"  sign: {s['str'][:90]}")
         if hh:
             print(f"        {hh}")
+    for o in S.get('_oracle', [])[:20]:
+        if o.get('step') == 'sign':
+            hh = {k: str(v)[:44] for k, v in zip(
+                (o.get('hdrs') or [])[::2], (o.get('hdrs') or [])[1::2])}
+            print(f"  oracle sign: {str(o.get('url'))[:80]}")
+            print(f"              {hh}")
+        else:
+            print('  oracle:', json.dumps(o)[:200])
     for e in S['_xgtap_fired'][:24]:
         keys = {k: v for k, v in e.items() if k not in ('ev',)}
         print('  xgtap:', json.dumps(keys)[:300])
