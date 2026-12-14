@@ -519,7 +519,9 @@ function installMetaTaps(base) {
         send({ ev: 'oracle', step: 'I1-decode', ret: String(r1),
                str: jstrRead(env, r1) });
       } catch (e) {
-        send({ ev: 'oracle', step: 'I1-decode', err: String(e) });
+        send({ ev: 'oracle', step: 'I1-decode', err: String(e),
+               envT: typeof env, clsT: typeof cls,
+               env: String(env), cls: String(cls) });
       }
       // I2: JSON init (natural shape; the calling thread has the TLS the
       // dispatch needs — detached threads fault at 0x4)
@@ -647,7 +649,7 @@ function installMetaTaps(base) {
         if (ORACLE.gcls === undefined || ORACLE.vm === null) {
           try {
             if (ORACLE.gcls === undefined && ORACLE.cCls !== undefined) {
-              var gr = jcall(54, 'pointer', ['pointer', 'pointer']); // NewGlobalRef
+              var gr = jcall(21, 'pointer', ['pointer', 'pointer']); // NewGlobalRef
               if (gr !== null) {
                 var g = gr(env, ptr(ORACLE.cCls.toString()));
                 if (!g.isNull()) ORACLE.gcls = g;
