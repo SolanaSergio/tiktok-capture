@@ -603,15 +603,20 @@ function installMetaTaps(base) {
                 Stalker.unfollow(tid);
                 Stalker.flush();
               }
-              var keys = Object.keys(tgts);
-              var tot = 0;
-              keys.forEach(function (kk) { tot += tgts[kk]; });
-              send({ ev: 'signtrace', calls: keys.length, total: tot });
-              for (var k = 0; k < keys.length; k += 60) {
-                send({ ev: 'signtrace', sites:
-                       keys.slice(k, k + 60).map(function (kk) {
-                         return kk + 'x' + tgts[kk]; }) });
-              }
+              // onReceive callbacks are queued on the message loop —
+              // they can't run while this synchronous block holds the
+              // thread. Emit after a delay so buffered events land first.
+              setTimeout(function () {
+                var keys = Object.keys(tgts);
+                var tot = 0;
+                keys.forEach(function (kk) { tot += tgts[kk]; });
+                send({ ev: 'signtrace', calls: keys.length, total: tot });
+                for (var k = 0; k < keys.length; k += 60) {
+                  send({ ev: 'signtrace', sites:
+                         keys.slice(k, k + 60).map(function (kk) {
+                           return kk + 'x' + tgts[kk]; }) });
+                }
+              }, 500);
               continue;
             }
             var r4 = msA(env, cls, 0x3000001, 0, hval,
