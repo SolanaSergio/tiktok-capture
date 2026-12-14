@@ -223,6 +223,60 @@ Java.perform(function () {
         onEnter: function (x) { this.a = x; }
       });
     });
+    // stdio + mmap taps — metasec reads .msp via fopen/fread or mmap,
+    // neither of which hits the read()/pread() export hooks
+    var fpMap = {};   // FILE* -> path
+    try {
+      var fop = Module.findExportByName('libc.so', 'fopen');
+      if (fop !== null) {
+        Interceptor.attach(fop, {
+          onEnter: function (x) { this.p = rdPath(x[0]); },
+          onLeave: function (r) {
+            if (r.isNull() || this.p === null) return;
+            if (!/\.ms[pf]|msdata|mssdk/.test(this.p)) return;
+            fpMap[r.toString()] = this.p;
+            send({ ev: 'fio', op: 'fopen', path: this.p, fp: r.toString() });
+          }
+        });
+      }
+      ['fread', 'fgets', 'fscanf', 'getc', 'fgetc'].forEach(function (nm) {
+        var a = Module.findExportByName('libc.so', nm);
+        if (a === null) return;
+        Interceptor.attach(a, {
+          onEnter: function (x) {
+            var fp = x[nm === 'fread' ? 3 : 0].toString();
+            this.f = fpMap[fp] !== undefined ? { fp: fp, buf: x[0], n: nm === 'fread' ? x[1].toInt32() * x[2].toInt32() : 0 } : undefined;
+          },
+          onLeave: function (r) {
+            if (this.f === undefined) return;
+            var h = null;
+            try { h = _hx(this.f.buf.readByteArray(Math.min(this.f.n || 64, 96))); } catch (e) {}
+            send({ ev: 'fio', op: nm, path: fpMap[this.f.fp], head: h, n: this.f.n });
+          }
+        });
+      });
+      var fa = Module.findExportByName('libc.so', 'fclose');
+      if (fa !== null) {
+        Interceptor.attach(fa, {
+          onEnter: function (x) { delete fpMap[x[0].toString()]; }
+        });
+      }
+      var mma = Module.findExportByName('libc.so', 'mmap');
+      if (mma !== null) {
+        Interceptor.attach(mma, {
+          onEnter: function (x) {
+            var fd = x[4].toInt32();
+            this.p = fMap[fd];
+            this.l = x[1].toInt32();
+          },
+          onLeave: function (r) {
+            if (this.p === undefined) return;
+            send({ ev: 'fio', op: 'mmap', path: this.p, addr: r.toString(), n: this.l,
+                   head: _hx(r.readByteArray(Math.min(this.l, 96))) });
+          }
+        });
+      }
+    } catch (e) {}
     send({ ev: 'hook', msg: 'fio tap installed' });
   } catch (e) {
     send({ ev: 'hook', msg: 'fio tap failed: ' + e });
@@ -524,33 +578,6 @@ function doHook() {
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
       hookFamily();
-      // crypto tap: hook every fn the crypto descriptor points at +
-      // the XTEA core — whichever path .msp decrypt rides, we catch
-      // (key, input, mode, rounds) live.
-      function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
-      var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
-                   0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
-      CT_VA.forEach(function (va) {
-        try {
-          Interceptor.attach(base.add(va), {
-            onEnter: function (x) {
-              var k = null, inp = null;
-              try { k = hdr(ptr(x[0].toString())); } catch (e) {}
-              try { inp = hdr(ptr(x[2].toString())); } catch (e) {}
-              var st = [];
-              try {
-                var sp = this.context.sp;
-                for (var i = 0; i < 4; i++) st.push(r32(sp.add(4 * i)));
-              } catch (e) {}
-              send({ ev: 'cryptap', va: va,
-                     r: [x[0].toString(), x[1].toString(), x[2].toString(),
-                         x[3].toString()],
-                     key: k, inp: inp, st: st.map(String) });
-            }
-          });
-        } catch (e) {}
-      });
-      send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
