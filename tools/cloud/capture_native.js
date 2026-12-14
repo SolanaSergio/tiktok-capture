@@ -500,7 +500,7 @@ function installMetaTaps(base) {
     ORACLE.busy = true;
     try {
       var msA = new NativeFunction(base.add(0xb88c1), 'pointer',
-          ['pointer', 'pointer', 'int', 'int', 'uint64', 'pointer',
+          ['pointer', 'pointer', 'int', 'int', 'int64', 'pointer',
            'pointer']);
       var mkArr = jcall(176, 'pointer', ['pointer', 'int']);
       var setArr = jcall(208, 'void',
