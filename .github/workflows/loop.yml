@@ -56,7 +56,13 @@ jobs:
       - name: provision device + frida
         env:
           TRANSLATOR: none
-        run: bash tools/cloud/provision_device.sh
+        run: |
+          for a in 1 2 3; do
+            bash tools/cloud/provision_device.sh && break
+            echo "[provision] attempt $a failed — retrying"
+            docker rm -f redroid 2>/dev/null || true
+            sleep 15
+          done
 
       - name: init caps branch
         env:
@@ -100,6 +106,12 @@ jobs:
             { echo "cycle=$i"; date -u; git -C "$GITHUB_WORKSPACE" rev-parse --short origin/main; } \
               > "/tmp/$CYC.hb.txt"
             pushcap "$CYC.hb.txt" "/tmp/$CYC.hb.txt"
+            # container health: redroid dies occasionally — reprovision
+            # instead of burning the rest of the loop on empty captures
+            if ! docker ps --format '{{.Names}}' | grep -qx redroid; then
+              echo "[loop] redroid down — reprovisioning"
+              TRANSLATOR=none bash "$GITHUB_WORKSPACE/tools/cloud/provision_device.sh" || true
+            fi
             rm -f capture.jsonl
             timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) \
               python3 capture_run.py "${{ inputs.duration }}" || true
