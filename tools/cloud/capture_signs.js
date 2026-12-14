@@ -406,6 +406,31 @@ function doHook() {
         send({ ev: 'memdump', msg: 'bucket dump done, ' + bks.length +
                ' buckets' });
       }
+      // targeted slot reads: xxtea vtable slot + engine holder chain (U8/U1)
+      try {
+        var probe = {};
+        probe['slot_13ff68'] = hp32(r32(base.add(0x13ff68)));
+        var holder = r32(base.add(0x13d700));
+        probe['cell_13d700'] = hp32(holder);
+        if (holder) {
+          var eng = r32(ptr(hp32(holder)));
+          probe['engine'] = hp32(eng);
+          if (eng) {
+            var vt = r32(ptr(hp32(eng)));
+            probe['engine_vt'] = hp32(vt);
+            if (vt) {
+              var vtp = ptr(hp32(vt));
+              var slots = {};
+              [0x18, 0x3c, 0x44, 0x5c, 0x84, 0x1c4, 0x2ac, 0x390, 0x3a0]
+                .forEach(function (s) {
+                  slots['+' + s.toString(16)] = hp32(r32(vtp.add(s)));
+                });
+              probe['engine_vt_slots'] = slots;
+            }
+          }
+        }
+        send({ ev: 'slotread', probe: probe });
+      } catch (e) { send({ ev: 'slotread', msg: 'failed ' + e }); }
       // config object + whole .data/.bss (seg2: pv 0x1306c0, size 0xfa7c)
       send({ ev: 'cfg', data: hex(base.add(0x1403e8).readByteArray(0x400)) });
       var seg2 = base.add(0x1306c0), SZ = 0xfa7c, CH = 0x4000;
