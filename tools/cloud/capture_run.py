@@ -383,6 +383,13 @@ def main():
             if getattr(sess, 'is_detached', False):
                 break
             time.sleep(0.05)
+        if not oracle_ready[0]:
+            # Java bridge dead (redroid-arm): the native inline oracle in
+            # capture_native.js self-drives the sign matrix — running the
+            # java-side probes here just burns 15s-per-call timeouts.
+            print('[i] java oracle not ready — skipping java-side probes '
+                  '(native oracle self-drives)', flush=True)
+            probes = []
         pending = list(probes)
         while pending and time.time() - t0 < 30:
             if getattr(sess, 'is_detached', False):
@@ -445,26 +452,32 @@ def main():
             f.write(line + '\n')
         # SDI probes: fire opcode 0x5000001 (sec-device-id report builder —
         # stack-trace attestation) + neighbors directly through the oracle.
-        for op, sarg in ((0x5000001, 'sdi_v2'), (0x5000001, 'probe'),
-                         (0x5000002, 'sdi_v2'), (0x5000003, 'sdi_v2')):
-            if getattr(sess, 'is_detached', False):
-                break
-            box = {}
-            def _scall():
-                try:
-                    box['res'] = script.exports.callk(op, sarg)
-                except Exception as e:
-                    box['exc'] = e
-            t = threading.Thread(target=_scall, daemon=True)
-            t.start()
-            t.join(15)
-            res = box.get('res', {'error': 'timeout' if t.is_alive()
-                                  else str(box.get('exc'))[:120]})
-            line = json.dumps({'ev': 'sdi_probe', 'op': hex(op),
-                               'sarg': sarg, 'res': res})
-            print(line[:2000], flush=True)
-            f.write(line + '\n')
-            time.sleep(0.3)
+        # Java-bridge-only (script.exports.callk) — skipped when the bridge
+        # is dead (redroid-arm).
+        if oracle_ready[0]:
+            for op, sarg in ((0x5000001, 'sdi_v2'), (0x5000001, 'probe'),
+                             (0x5000002, 'sdi_v2'), (0x5000003, 'sdi_v2')):
+                if getattr(sess, 'is_detached', False):
+                    break
+                box = {}
+                def _scall():
+                    try:
+                        box['res'] = script.exports.callk(op, sarg)
+                    except Exception as e:
+                        box['exc'] = e
+                t = threading.Thread(target=_scall, daemon=True)
+                t.start()
+                t.join(15)
+                res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                      else str(box.get('exc'))[:120]})
+                line = json.dumps({'ev': 'sdi_probe', 'op': hex(op),
+                                   'sarg': sarg, 'res': res})
+                print(line[:2000], flush=True)
+                f.write(line + '\n')
+                time.sleep(0.3)
+        else:
+            print('[i] skipping sdi/msp/get/dec probes (java bridge dead)',
+                  flush=True)
 
         _tostreak = [0]
         def _wedged(res):
@@ -521,7 +534,7 @@ def main():
         # crashes the app — anything after a destroyed script is lost.
         # opcodes that may return the sdi/token material — feed each with
         # sdi_key strings, log whatever comes back
-        for op, sarg in ((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
+        for op, sarg in (((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
                          (0x1000010, 'sdi'), (0x1000011, 'sdi'),
                          (0x1000022, 'sdi_v2'), (0x1000023, 'sdi_v2'),
                          (0x1000023, 'secdeviceid'),
@@ -530,7 +543,7 @@ def main():
                          (0x4000003, 'sdi_v2'), (0x4000004, 'sdi_v2'),
                          # 0x2000005/6/a BLOCK natively (thread ops) — a
                          # wedged callk hangs every later export call
-                         ):
+                         ) if oracle_ready[0] else ()):
             if getattr(sess, 'is_detached', False):
                 break
             box = {}
@@ -557,7 +570,7 @@ def main():
         # re-run family hooks — facade classes load lazily; by probe time
         # more are loaded than at attach. THREADED: a synchronous RPC into
         # a wedged app hangs run_cycle forever (run14 lost get_probe to it).
-        if not getattr(sess, 'is_detached', False):
+        if not getattr(sess, 'is_detached', False) and oracle_ready[0]:
             box = {}
             def _hcall():
                 try:
@@ -576,7 +589,7 @@ def main():
         # and grows the dictionary for handles not yet naturally invoked.
         # LAST: bogus handles crash the guest process.
         import base64 as _b64
-        for hstr, b64c in DEC_SWEEP[:12]:
+        for hstr, b64c in (DEC_SWEEP[:12] if oracle_ready[0] else []):
             if getattr(sess, 'is_detached', False):
                 break
             box = {}
