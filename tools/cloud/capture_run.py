@@ -373,6 +373,29 @@ def main():
                                'natural_ret': nret, 'match': match})
             print(line[:2000], flush=True)
             f.write(line + '\n')
+        # SDI probes: fire opcode 0x5000001 (sec-device-id report builder —
+        # stack-trace attestation) + neighbors directly through the oracle.
+        for op, sarg in ((0x5000001, 'sdi_v2'), (0x5000001, 'probe'),
+                         (0x5000002, 'sdi_v2'), (0x5000003, 'sdi_v2')):
+            if getattr(sess, 'is_detached', False):
+                break
+            box = {}
+            def _scall():
+                try:
+                    box['res'] = script.exports.callk(op, sarg)
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_scall, daemon=True)
+            t.start()
+            t.join(15)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'sdi_probe', 'op': hex(op),
+                               'sarg': sarg, 'res': res})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
+            time.sleep(0.3)
+
         # hold teardown until the guest-memory dump lands (ctx bucket is
         # sent first; only the early cycles need the full dump)
         if cycle <= 2 and not getattr(sess, 'is_detached', False):

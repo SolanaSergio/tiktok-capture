@@ -221,6 +221,23 @@ function doHook() {
     if (err) return { error: err };
     return result;
   };
+  // generic opcode caller — e.g. callk(0x5000001, 'sdi_v2') for SDI probes
+  rpc.exports.callk = function (op, strArg) {
+    var result = null, err = null;
+    Java.perform(function () {
+      try {
+        var hObj = signHandle || mintedHandle;
+        if (hObj === null) { err = 'no handle yet'; return; }
+        var RA = Java.use('java.lang.reflect.Array');
+        var JStr = Java.use('java.lang.String');
+        var arr = RA.newInstance(JStr.class, 0);
+        var ret = callKA(op, hObj, strArg === '' ? null : strArg, arr, []);
+        result = ret === null ? null : String(ret);
+      } catch (e) { err = String(e); }
+    });
+    if (err) return { error: err };
+    return { ret: result };
+  };
   // ---- guest-memory dump for offline emulation seeding ----
   // libndk keeps the guest ARM .so image mapped verbatim (file-backed).
   // Reading it via Memory.readByteArray is safe (no Interceptor = no
