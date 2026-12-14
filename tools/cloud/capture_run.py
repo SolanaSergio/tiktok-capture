@@ -418,37 +418,13 @@ def main():
             f.write(line + '\n')
             time.sleep(0.3)
 
-        # getter-sweep FIRST: dec_probe's callk(0x1000001, bad-handle)
-        # crashes the app — anything after a destroyed script is lost.
-        # opcodes that may return the sdi/token material — feed each with
-        # sdi_key strings, log whatever comes back
-        for op, sarg in ((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
-                         (0x1000010, 'sdi'), (0x1000011, 'sdi'),
-                         (0x1000022, 'sdi_v2'), (0x1000023, 'sdi_v2'),
-                         (0x1000023, 'secdeviceid'),
-                         (0x20001, 'sdi_v2'), (0x20002, 'sdi_v2'),
-                         (0x20002, 'secdeviceid'), (0x30001, 'sdi_v2'),
-                         (0x4000003, 'sdi_v2'), (0x4000004, 'sdi_v2'),
-                         (0x2000005, 'sdi_v2'), (0x2000006, 'sdi_v2'),
-                         (0x200000a, 'sdi_v2')):
-            if getattr(sess, 'is_detached', False):
-                break
-            box = {}
-            def _gcall(o=op, s=sarg):
-                try:
-                    box['res'] = script.exports.callk(o, s)
-                except Exception as e:
-                    box['exc'] = e
-            t = threading.Thread(target=_gcall, daemon=True)
-            t.start()
-            t.join(10)
-            res = box.get('res', {'error': 'timeout' if t.is_alive()
-                                  else str(box.get('exc'))[:120]})
-            line = json.dumps({'ev': 'get_probe', 'op': hex(op),
-                               'sarg': sarg, 'res': res})
-            print(line[:1000], flush=True)
-            f.write(line + '\n')
-            time.sleep(0.15)
+        _tostreak = [0]
+        def _wedged(res):
+            if isinstance(res, dict) and res.get('error') == 'timeout':
+                _tostreak[0] += 1
+            else:
+                _tostreak[0] = 0
+            return _tostreak[0] >= 2
 
         # msp_probe: feed the captured .msdata ciphertexts through EVERY
         # live 0x1000001 decode handle — if the .msp files ride the same
@@ -489,9 +465,46 @@ def main():
                     f.write(line + '\n')
                     time.sleep(0.1)
                     # a crashy handle kills the script — stop feeding blobs
-                    if isinstance(res, dict) and 'destroyed' in str(
-                            res.get('error', '')):
+                    if isinstance(res, dict) and ('destroyed' in str(
+                            res.get('error', '')) or _wedged(res)):
                         break
+
+        # getter-sweep AFTER msp_probe: dec_probe's callk(0x1000001, bad-handle)
+        # crashes the app — anything after a destroyed script is lost.
+        # opcodes that may return the sdi/token material — feed each with
+        # sdi_key strings, log whatever comes back
+        for op, sarg in ((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
+                         (0x1000010, 'sdi'), (0x1000011, 'sdi'),
+                         (0x1000022, 'sdi_v2'), (0x1000023, 'sdi_v2'),
+                         (0x1000023, 'secdeviceid'),
+                         (0x20001, 'sdi_v2'), (0x20002, 'sdi_v2'),
+                         (0x20002, 'secdeviceid'), (0x30001, 'sdi_v2'),
+                         (0x4000003, 'sdi_v2'), (0x4000004, 'sdi_v2'),
+                         # 0x2000005/6/a BLOCK natively (thread ops) — a
+                         # wedged callk hangs every later export call
+                         ):
+            if getattr(sess, 'is_detached', False):
+                break
+            box = {}
+            def _gcall(o=op, s=sarg):
+                try:
+                    box['res'] = script.exports.callk(o, s)
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_gcall, daemon=True)
+            t.start()
+            t.join(10)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'get_probe', 'op': hex(op),
+                               'sarg': sarg, 'res': res})
+            print(line[:1000], flush=True)
+            f.write(line + '\n')
+            time.sleep(0.15)
+            if _wedged(res):
+                print('[!] agent wedged — skipping remaining probes',
+                      flush=True)
+                break
 
         # re-run family hooks — facade classes load lazily; by probe time
         # more are loaded than at attach. THREADED: a synchronous RPC into
