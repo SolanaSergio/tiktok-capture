@@ -640,6 +640,33 @@ function installMetaTaps(base) {
           try { jniTab = env.readPointer(); } catch (e) {}
         }
         var s = jstr.isNull() ? null : jstrRead(env, jstr);
+        // capture VM-scope globals for the deferred oracle: cls as a
+        // GLOBAL ref (local dies with the frame) + the JavaVM — natural
+        // calls often never return (process dies mid-call), so the
+        // oracle cannot rely on an onLeave ever firing.
+        if (ORACLE.gcls === undefined || ORACLE.vm === null) {
+          try {
+            if (ORACLE.gcls === undefined && ORACLE.cCls !== undefined) {
+              var gr = jcall(54, 'pointer', ['pointer', 'pointer']); // NewGlobalRef
+              if (gr !== null) {
+                var g = gr(env, ptr(ORACLE.cCls.toString()));
+                if (!g.isNull()) ORACLE.gcls = g;
+              }
+            }
+            if (ORACLE.vm === null) {
+              var gv = jcall(219, 'int', ['pointer', 'pointer']);    // GetJavaVM
+              if (gv !== null) {
+                var vslot = Memory.alloc(8);
+                if (gv(env, vslot) === 0) {
+                  var vmp = vslot.readPointer();
+                  if (!vmp.isNull()) ORACLE.vm = vmp;
+                }
+              }
+            }
+            if (ORACLE.firstSeen === undefined)
+              ORACLE.firstSeen = Date.now();
+          } catch (e) {}
+        }
         if (ORACLE.cOp === 0x3000001) INSIGN++;
         send({ ev: 'ka', op: ORACLE.cOp,
                i1: this.context.r3.toInt32(),
@@ -695,6 +722,38 @@ function installMetaTaps(base) {
     });
     send({ ev: 'ka', msg: 'jni-entry tap installed' });
   } catch (e) { send({ ev: 'ka', msg: 'jni-entry tap failed: ' + e }); }
+
+  // deferred oracle: runs on frida's JS thread via its OWN attached
+  // JNIEnv — natural ka calls routinely die mid-flight (process death),
+  // so onLeave is not a reliable trigger. Waits 3s after first ka so a
+  // real onLeave piggyback (proven path) wins if it ever fires.
+  var oraPoll = setInterval(function () {
+    try {
+      if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
+      if (ORACLE.vm === null || ORACLE.gcls === undefined) return;
+      if (ORACLE.firstSeen === undefined ||
+          Date.now() - ORACLE.firstSeen < 2000) return;
+      ORACLE.busy = true;
+      var vmtab = ORACLE.vm.readPointer();
+      // JavaVM vtable: [3]=DestroyJavaVM [4]=AttachCurrentThread
+      var attach = new NativeFunction(vmtab.add(16).readPointer(),
+                             'int', ['pointer', 'pointer', 'pointer']);
+      var eslot = Memory.alloc(8);
+      var rc = attach(ORACLE.vm, eslot, NULL);
+      ORACLE.busy = false;
+      if (rc !== 0) {
+        send({ ev: 'oracle', step: 'attach-fail', rc: rc });
+        ORACLE.tried = true;
+        return;
+      }
+      var env2 = eslot.readPointer();
+      send({ ev: 'oracle', step: 'deferred-trigger',
+             env: env2.toString() });
+      try { runOracle(env2, ORACLE.gcls); } catch (e) {
+        send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
+      }
+    } catch (e) {}
+  }, 1000);
 
   // sign-path tap: 0x3000001 handler (0x34e08) + its direct callees —
   // sign windows produce ZERO hits on cryptap/xgtap/plttap, so the Argus/

@@ -1,0 +1,109 @@
+name: tiktok-capture-loop
+# Keep-alive capture: provision the ARM redroid device ONCE, then loop
+# capture cycles. Each cycle refreshes tools/cloud from origin/main (so a
+# commit+push mid-loop is picked up within one cycle) and pushes its
+# capture.jsonl to the `caps` branch under caps/<run_id>/cycle-NN.jsonl.
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'capture seconds per cycle'
+        default: '240'
+        required: false
+      cycles:
+        description: 'max cycles (job also stops at timeout-minutes)'
+        default: '60'
+        required: false
+      job_minutes:
+        description: 'hard cap for the whole job (max 350)'
+        default: '300'
+        required: false
+      wipe:
+        description: 'pm clear the app before cycle 1 (fresh-boot capture)'
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  # a new dispatch replaces the old loop
+  group: capture-loop
+  cancel-in-progress: true
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ fromJSON(inputs.job_minutes) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch APK bundle from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools/cloud/apk/splits
+          gh release download apk --repo ${{ github.repository }} \
+            -p 'apk.tar' -O /tmp/apk.tar --clobber
+          tar xf /tmp/apk.tar -C tools/cloud/apk --strip-components=1
+          ls -la tools/cloud/apk tools/cloud/apk/splits
+
+      - name: provision image
+        env:
+          TRANSLATOR: none
+        run: bash tools/cloud/provision_image.sh
+
+      - name: provision device + frida
+        env:
+          TRANSLATOR: none
+        run: bash tools/cloud/provision_device.sh
+
+      - name: init caps branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch origin caps 2>/dev/null || true
+          git push origin HEAD:refs/heads/caps 2>/dev/null || true
+
+      - name: wipe app data
+        if: inputs.wipe == true
+        run: |
+          PKG=$(adb shell pm list packages | grep -i musically | head -1 | sed 's/package://')
+          echo "wiping $PKG"
+          adb shell pm clear "$PKG" || true
+          adb shell rm -rf /data/data/"$PKG"/.msdata 2>/dev/null || true
+
+      - name: capture loop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd tools/cloud
+          DEADLINE=$(( $(date +%s) + ${{ fromJSON(inputs.job_minutes) }}*60 - 600 ))
+          for i in $(seq 1 ${{ fromJSON(inputs.cycles) }}); do
+            [ "$(date +%s)" -ge "$DEADLINE" ] && { echo "[loop] deadline hit at cycle $i"; break; }
+            (cd "$GITHUB_WORKSPACE" && git fetch -q origin main \
+              && git checkout -q origin/main -- tools/cloud/) \
+              && echo "[loop] synced tools/ @ $(git -C "$GITHUB_WORKSPACE" rev-parse --short origin/main)"
+            rm -f capture.jsonl
+            echo "[loop] ===== cycle $i start $(date -u +%H:%M:%S) ====="
+            timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) \
+              python3 capture_run.py "${{ inputs.duration }}" || true
+            wc -l capture.jsonl || true
+            CYC=$(printf 'cycle-%02d' "$i")
+            cp capture.jsonl "/tmp/$CYC.jsonl" 2>/dev/null || true
+            B64=$(base64 -w0 "/tmp/$CYC.jsonl" 2>/dev/null || true)
+            [ -z "$B64" ] && B64="Cg=="
+            gh api "repos/${{ github.repository }}/contents/caps/${{ github.run_id }}/$CYC.jsonl" \
+              -X PUT -f message="cap $CYC run ${{ github.run_id }}" \
+              -f content="$B64" -f branch=caps \
+              --jq '.content.name' 2>&1 | tail -1 || echo "[loop] push failed cycle $i"
+            echo "[loop] ===== cycle $i pushed $(date -u +%H:%M:%S) ====="
+          done
+
+      - name: upload final artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loop-capture-${{ github.run_id }}
+          path: tools/cloud/capture.jsonl
+          if-no-files-found: warn
