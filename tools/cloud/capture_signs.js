@@ -139,7 +139,11 @@ Java.perform(function () {
         }
       });
     });
-    ['read', 'write'].forEach(function (nm) {
+    // read/write + positioned variants (metasec's KV store uses pread/
+    // pwrite; earlier "read" hits were fd-reuse noise from other libs)
+    ['read', 'write', 'pread', 'pread64', 'pwrite', 'pwrite64',
+     '__pread64', '__pread64_chk', '__read_chk', '__write_chk',
+     'readv', 'writev'].forEach(function (nm) {
       var a = Module.findExportByName('libc.so', nm);
       if (a === null) return;
       Interceptor.attach(a, {
@@ -149,7 +153,7 @@ Java.perform(function () {
           var n = x[2].toInt32();
           if (n > 0x4000) n = 0x4000;
           this.f = fd; this.n = n; this.b = x[1];
-          if (nm === 'write') {   // write buf is valid on entry
+          if (nm.indexOf('write') >= 0 || nm.indexOf('pwrite') >= 0) {
             this.h = null;
             try { this.h = _hx(x[1].readByteArray(Math.min(n, 96))); } catch (e) {}
           }
@@ -158,7 +162,7 @@ Java.perform(function () {
           if (this.f === undefined) return;
           fLogged++;
           var h = this.h;
-          if (nm === 'read' && r.toInt32() > 0) {  // read buf valid on return
+          if (h === undefined && r.toInt32() > 0) {
             try { h = _hx(this.b.readByteArray(Math.min(r.toInt32(), 96))); } catch (e) {}
           }
           send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
