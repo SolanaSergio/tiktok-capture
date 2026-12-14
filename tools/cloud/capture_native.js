@@ -569,6 +569,43 @@ function installMetaTaps(base) {
                    err: String(e) });
           }
         }
+        // POST-body probes: does arg5 carry the request body into
+        // field_a/field_b of the gorgon plaintext? Two shapes:
+        //  P1 = String[]{body}, P2 = byte[] body (jni arr, not String[])
+        try {
+          var body = '{"probe":"deadbeef1234"}';
+          var na = jcall(172, 'pointer',
+                         ['pointer', 'int', 'pointer', 'pointer']);
+          var fc = jcall(6, 'pointer', ['pointer', 'pointer']);
+          var se = jcall(174, 'void',
+                         ['pointer', 'pointer', 'int', 'pointer']);
+          var sc = fc(env, Memory.allocUtf8String('java/lang/String'));
+          var sa = na(env, 1, sc, NULL);
+          se(env, sa, 0, newJStr(env, body));
+          var rP1 = msA(env, cls, 0x3000001, 0, hval,
+                        P(newJStr(env, urls[0])), P(sa));
+          send({ ev: 'oracle', step: 'sign', tag: 'P1-strarr-body',
+                 url: urls[0], body: body, hdrs: jarrDec(env, rP1) });
+        } catch (e) {
+          send({ ev: 'oracle', step: 'sign-err', tag: 'P1',
+                 err: String(e) });
+        }
+        try {
+          var body2 = '{"probe":"deadbeef1234"}';
+          var bb = mkArr(env, body2.length);
+          var bbuf = Memory.alloc(body2.length);
+          bbuf.writeByteArray(
+            Array.prototype.map.call(body2, function (c) {
+              return c.charCodeAt(0); }));
+          setArr(env, bb, 0, body2.length, bbuf);
+          var rP2 = msA(env, cls, 0x3000001, 0, hval,
+                        P(newJStr(env, urls[0])), P(bb));
+          send({ ev: 'oracle', step: 'sign', tag: 'P2-bytearr-body',
+                 url: urls[0], body: body2, hdrs: jarrDec(env, rP2) });
+        } catch (e) {
+          send({ ev: 'oracle', step: 'sign-err', tag: 'P2',
+                 err: String(e) });
+        }
         ORACLE.ran = true;
         send({ ev: 'oracle', step: 'done' });
       }
