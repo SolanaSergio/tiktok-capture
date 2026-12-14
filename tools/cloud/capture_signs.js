@@ -102,6 +102,12 @@ Java.perform(function () {
     var PATH_RE = /(\.ms|msf|sdi|msdata|metasec|secdevice)/i;
     var fMap = {};          // fd -> path (interesting files only)
     var fLogged = 0;
+    function _hx(b) {       // local hexifier (top-level hex() lives in tryHook)
+      if (b === null) return null;
+      var u = new Uint8Array(b), s = '';
+      for (var i = 0; i < u.length; i++) s += ('0' + u[i].toString(16)).slice(-2);
+      return s;
+    }
     function rdPath(p) {
       try { return p.readCString(); } catch (e) { return null; }
     }
@@ -131,18 +137,24 @@ Java.perform(function () {
       Interceptor.attach(a, {
         onEnter: function (x) {
           var fd = x[0].toInt32();
-          if (fMap[fd] === undefined || fLogged > 300) return;
+          if (fMap[fd] === undefined || fLogged > 600) return;
           var n = x[2].toInt32();
           if (n > 0x4000) n = 0x4000;
-          this.h = null;
-          try { this.h = hex(x[1].readByteArray(Math.min(n, 96))); } catch (e) {}
-          this.f = fd; this.n = n;
+          this.f = fd; this.n = n; this.b = x[1];
+          if (nm === 'write') {   // write buf is valid on entry
+            this.h = null;
+            try { this.h = _hx(x[1].readByteArray(Math.min(n, 96))); } catch (e) {}
+          }
         },
         onLeave: function (r) {
           if (this.f === undefined) return;
           fLogged++;
+          var h = this.h;
+          if (nm === 'read' && r.toInt32() > 0) {  // read buf valid on return
+            try { h = _hx(this.b.readByteArray(Math.min(r.toInt32(), 96))); } catch (e) {}
+          }
           send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
-                 n: this.n, ret: r.toInt32(), head: this.h });
+                 n: this.n, ret: r.toInt32(), head: h });
         }
       });
     });
