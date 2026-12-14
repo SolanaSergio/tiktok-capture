@@ -158,6 +158,16 @@ Java.perform(function () {
         }
       });
     });
+    // fd recycling would misattribute payloads — drop fMap on close
+    var ca = Module.findExportByName('libc.so', 'close');
+    if (ca !== null) {
+      Interceptor.attach(ca, {
+        onEnter: function (x) {
+          var fd = x[0].toInt32();
+          if (fMap[fd] !== undefined) delete fMap[fd];
+        }
+      });
+    }
     send({ ev: 'hook', msg: 'fio tap installed' });
   } catch (e) {
     send({ ev: 'hook', msg: 'fio tap failed: ' + e });
