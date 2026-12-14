@@ -533,7 +533,21 @@ function installMetaTaps(base) {
       try {
         var r3 = msA(env, cls, 0x4000002, 0, 0, newJStr(env, '473824'),
                      NULL);
-        try { hval = r3.add(8).readS64(); } catch (e) {}
+        // r3 is a boxed java.lang.Long as an ART indirect ref (handle) —
+        // unbox properly via CallLongMethodA(Long.longValue)
+        try {
+          var fc2 = jcall(6, 'pointer', ['pointer', 'pointer']);
+          var gmid = jcall(33, 'pointer',
+                           ['pointer', 'pointer', 'pointer', 'pointer']);
+          var clmA = jcall(54, 'int64',
+                           ['pointer', 'pointer', 'pointer', 'pointer']);
+          var lnCls = fc2(env, Memory.allocUtf8String('java/lang/Long'));
+          var lvMid = gmid(env, lnCls, Memory.allocUtf8String('longValue'),
+                           Memory.allocUtf8String('()J'));
+          hval = clmA(env, r3, lvMid, NULL);
+        } catch (e) {
+          send({ ev: 'oracle', step: 'unbox-err', err: String(e) });
+        }
         send({ ev: 'oracle', step: 'I3-mint', ret: String(r3),
                handle: String(hval) });
       } catch (e) {
