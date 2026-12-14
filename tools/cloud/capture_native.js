@@ -749,9 +749,19 @@ function installMetaTaps(base) {
         return;
       }
       var env2 = eslot.readPointer();
+      // jclass via FindClass on OUR thread — global-ref capture of the
+      // native-frame local was unreliable (arrived null downstream)
+      var cls2 = ORACLE.gcls;
+      try {
+        var fcf = jcall(6, 'pointer', ['pointer', 'pointer']);
+        if (fcf !== null) {
+          var c2 = fcf(env2, Memory.allocUtf8String('ms/bd/o/k'));
+          if (c2 !== null && !c2.isNull()) cls2 = c2;
+        }
+      } catch (e) {}
       send({ ev: 'oracle', step: 'deferred-trigger',
-             env: env2.toString() });
-      try { runOracle(env2, ORACLE.gcls); } catch (e) {
+             env: env2.toString(), cls: String(cls2) });
+      try { runOracle(env2, cls2); } catch (e) {
         send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
       }
     } catch (e) {}
