@@ -662,6 +662,36 @@ def main():
             print(dc(f'cat /data/tombstones/{newest[0]} | head -80', cap=90),
                   flush=True)
     print('[+] done ->', OUT, flush=True)
+    push_caps(OUT)
+
+
+def push_caps(path):
+    # when running inside the keep-alive loop, push a gzipped copy of the
+    # capture to the `caps` branch ourselves — the loop's own pushcap is
+    # baked per-dispatch, but tools/cloud refreshes every cycle.
+    rid = os.environ.get('GITHUB_RUN_ID')
+    tok = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    repo = os.environ.get('GITHUB_REPOSITORY')
+    if not (rid and tok and repo):
+        return
+    try:
+        import gzip, base64, urllib.request
+        data = gzip.compress(open(path, 'rb').read())
+        name = f'caps/{rid}/py-{int(time.time())}.jsonl.gz'
+        body = json.dumps({'message': f'cap py {name}',
+                           'content': base64.b64encode(data).decode(),
+                           'branch': 'caps'}).encode()
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{repo}/contents/{name}',
+            data=body, method='PUT',
+            headers={'Authorization': f'Bearer {tok}',
+                     'Accept': 'application/vnd.github+json',
+                     'Content-Type': 'application/json'})
+        urllib.request.urlopen(req, timeout=60).read()
+        print('[+] pushed', name, flush=True)
+    except Exception as e:
+        print('[+] push_caps failed:', e, flush=True)
+
 
 if __name__ == '__main__':
     main()

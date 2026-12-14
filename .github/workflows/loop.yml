@@ -86,13 +86,19 @@ jobs:
           cd tools/cloud
           DEADLINE=$(( $(date +%s) + ${{ fromJSON(inputs.job_minutes) }}*60 - 600 ))
           pushcap() {
-            # $1=name $2=file — push a blob to caps/<run_id>/$1 on branch caps
-            local B64
-            B64=$(base64 -w0 "$2" 2>/dev/null || true)
-            [ -z "$B64" ] && B64="Cg=="
+            # $1=name $2=file — push a blob to caps/<run_id>/$1 on branch caps.
+            # Body via --input: -f content=$B64 blows Linux MAX_ARG_STRLEN
+            # (128KB/arg) on real captures.
+            python3 - "$2" "$1" <<'PYEOF' > /tmp/pushbody.json
+import json, base64, sys
+try: raw = open(sys.argv[1], 'rb').read()
+except Exception: raw = b''
+print(json.dumps({"message": "cap " + sys.argv[2],
+                  "content": base64.b64encode(raw).decode(),
+                  "branch": "caps"}))
+PYEOF
             gh api "repos/${{ github.repository }}/contents/caps/${{ github.run_id }}/$1" \
-              -X PUT -f message="cap $1 run ${{ github.run_id }}" \
-              -f content="$B64" -f branch=caps \
+              -X PUT --input /tmp/pushbody.json \
               --jq '.content.name' 2>&1 | tail -1 \
               || echo "[loop] push FAILED: $1"
           }
