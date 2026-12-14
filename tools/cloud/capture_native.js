@@ -684,8 +684,7 @@ function installMetaTaps(base) {
                  ran: ORACLE.ran, busy: ORACLE.busy, tried: ORACLE.tried });
         }
         if (!ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
-            ORACLE.cOp === 0x1000001 && ORACLE.cEnv !== undefined &&
-            ORACLE.cCls !== undefined) {
+            ORACLE.cEnv !== undefined && ORACLE.cCls !== undefined) {
           try { runOracle(ORACLE.cEnv, ORACLE.cCls); } catch (e) {
             send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
           }
@@ -706,7 +705,7 @@ function installMetaTaps(base) {
         Interceptor.attach(base.add(off | 1), {
           onEnter: function () {
             send({ ev: 'signtap', off: '0x' + off.toString(16),
-                   lr: offOf(this.context.lr),
+                   insign: INSIGN, lr: offOf(this.context.lr),
                    a: [String(this.context.r0), String(this.context.r1),
                        String(this.context.r2), String(this.context.r3)] });
           }
