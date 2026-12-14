@@ -666,7 +666,7 @@ function doHook() {
         281: 'epollw', 322: 'openat', 334: 'faccessat', 384: 'getrandom',
         397: 'statx' };
       try {
-        Interceptor.attach(base.add(0xece40), {
+        Interceptor.attach(base.add(0xece3c), {
           onEnter: function (x) {
             var nr = this.context.r7.toInt32();
             var at = offOf(this.context.lr);
