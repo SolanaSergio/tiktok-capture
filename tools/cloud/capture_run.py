@@ -169,6 +169,7 @@ def main():
     # probe batch, turning one short window into many per run.
     f = open(OUT, 'a', buffering=1)
     t_all = time.time()
+    live_scripts = []  # keep Script refs — GC'ing one unloads it mid-cycle
 
     spawn_dead = [False]  # frida-arm spawn dies vs 64-bit zygote — retry is waste
 
@@ -253,6 +254,13 @@ def main():
                 sys.exit(1)
             return
         script = sess.create_script(open('capture_signs.js').read())
+        live_scripts.append(script)
+        nat = None
+        try:
+            nat = sess.create_script(open('capture_native.js').read())
+            live_scripts.append(nat)
+        except Exception as e:
+            print(f'   native script create failed: {e}', flush=True)
 
         oracle_ready = [False]
         ka_seen = [0]
@@ -294,6 +302,12 @@ def main():
                                     'desc': m.get('description')}) + '\n')
 
         script.on('message', on_msg)
+        if nat is not None:
+            nat.on('message', on_msg)
+            okn, rn = run_with_timeout(nat.load, 20)
+            if not okn:
+                print(f'[!] native script.load failed: {rn}', flush=True)
+                nat = None
         ok, r = run_with_timeout(script.load, 40)
         if not ok:
             print(f'[!] script.load blocked/failed: {r} — next cycle',

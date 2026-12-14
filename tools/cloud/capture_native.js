@@ -1,0 +1,418 @@
+// capture_native.js — Frida native-only taps for TikTok Pro metasec.
+// No Java bridge required: libc file-IO taps + libmetasec_ov.so
+// Interceptor pins (cryptap/xgtap/plttap/svctap) + guest-state dumps.
+// Loaded as a SECOND script alongside capture_signs.js so native data
+// still flows when the Java bridge is unavailable (AttachCurrentThread
+// failures) or before ART initializes.
+'use strict';
+
+function nframeOf(a) {
+  try {
+    var m = Process.findModuleByAddress(a);
+    if (m !== null) return m.name + '+' + a.sub(m.base).toString(16);
+  } catch (e) {}
+  return a.toString();
+}
+function nhex(b) {
+  if (b === null) return null;
+  var u = new Uint8Array(b), s = '';
+  for (var i = 0; i < u.length; i++) s += ('0' + u[i].toString(16)).slice(-2);
+  return s;
+}
+function nr32(p) { try { return p.readU32(); } catch (e) { return 0; } }
+function np32(v) { return '0x' + (v >>> 0).toString(16); }
+function npmem(p, n) {
+  try { return nhex(ptr(p.toString()).readByteArray(n)); } catch (e) { return null; }
+}
+function nrdPath(p) { try { return p.readCString(); } catch (e) { return null; } }
+
+// ---- libc file-IO tap (fio) — path-filtered to .ms*/msdata/metasec ----
+(function () {
+  var PATH_RE = /(\.ms|msf|sdi|msdata|metasec|secdevice)/i;
+  var fMap = {};
+  var fLogged = 0;
+  function pathOk(s) { return s !== null && PATH_RE.test(s); }
+  try {
+    ['openat', '__openat', 'open', '__open', 'open64', '__open_2'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      var pathArg = (nm.indexOf('openat') >= 0) ? 1 : 0;
+      Interceptor.attach(a, {
+        onEnter: function (x) {
+          var s = nrdPath(x[pathArg]);
+          this.p = pathOk(s) ? s : null;
+        },
+        onLeave: function (r) {
+          var fd = r.toInt32();
+          if (fd < 0) return;
+          if (this.p !== null) {
+            fMap[fd] = this.p;
+            var ev = { ev: 'fio', op: 'open', path: this.p, fd: fd };
+            if (/\.ms[pf]/.test(this.p)) {
+              try {
+                ev.bt = Thread.backtrace(this.context, Backtracer.ACCURATE)
+                  .map(function (a) { return nframeOf(a); }).slice(0, 12);
+              } catch (e) {}
+            }
+            send(ev);
+          } else if (fMap[fd] !== undefined) {
+            delete fMap[fd];
+          }
+        }
+      });
+    });
+    ['read', 'write', 'pread', 'pread64', 'pwrite', 'pwrite64',
+     '__pread64', '__pread64_chk', '__read_chk', '__write_chk',
+     'readv', 'writev'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onEnter: function (x) {
+          var fd = x[0].toInt32();
+          if (fMap[fd] === undefined || fLogged > 600) return;
+          var n = x[2].toInt32();
+          if (n > 0x4000) n = 0x4000;
+          this.f = fd; this.n = n; this.b = x[1];
+          if (nm.indexOf('write') >= 0 || nm.indexOf('pwrite') >= 0) {
+            this.h = null;
+            try { this.h = nhex(x[1].readByteArray(Math.min(n, 96))); } catch (e) {}
+          }
+        },
+        onLeave: function (r) {
+          if (this.f === undefined) return;
+          fLogged++;
+          var h = this.h;
+          if (h === undefined && r.toInt32() > 0) {
+            try { h = nhex(this.b.readByteArray(Math.min(r.toInt32(), 96))); } catch (e) {}
+          }
+          send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
+                 n: this.n, ret: r.toInt32(), head: h });
+        }
+      });
+    });
+    ['close', '__close'].forEach(function (nm) {
+      var ca = Module.findExportByName('libc.so', nm);
+      if (ca === null) return;
+      Interceptor.attach(ca, {
+        onEnter: function (x) {
+          var fd = x[0].toInt32();
+          if (fMap[fd] !== undefined) delete fMap[fd];
+        }
+      });
+    });
+    ['socket', 'accept', 'accept4', 'dup', 'eventfd', 'eventfd2',
+     'memfd_create', 'timerfd_create'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onLeave: function (r) {
+          var fd = r.toInt32();
+          if (fd >= 0 && fMap[fd] !== undefined) delete fMap[fd];
+        }
+      });
+    });
+    var fpMap = {};
+    var fop = Module.findExportByName('libc.so', 'fopen');
+    if (fop !== null) {
+      Interceptor.attach(fop, {
+        onEnter: function (x) { this.p = nrdPath(x[0]); },
+        onLeave: function (r) {
+          if (r.isNull() || this.p === null) return;
+          if (!/\.ms[pf]|msdata|mssdk/.test(this.p)) return;
+          fpMap[r.toString()] = this.p;
+          send({ ev: 'fio', op: 'fopen', path: this.p, fp: r.toString() });
+        }
+      });
+    }
+    ['fread', 'fgets', 'fscanf', 'getc', 'fgetc'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onEnter: function (x) {
+          var fp = x[nm === 'fread' ? 3 : 0].toString();
+          this.f = fpMap[fp] !== undefined ? { fp: fp, buf: x[0],
+            n: nm === 'fread' ? x[1].toInt32() * x[2].toInt32() : 0 } : undefined;
+        },
+        onLeave: function (r) {
+          if (this.f === undefined) return;
+          var h = null;
+          try { h = nhex(this.f.buf.readByteArray(Math.min(this.f.n || 64, 96))); } catch (e) {}
+          send({ ev: 'fio', op: nm, path: fpMap[this.f.fp], head: h, n: this.f.n });
+        }
+      });
+    });
+    var fa = Module.findExportByName('libc.so', 'fclose');
+    if (fa !== null) {
+      Interceptor.attach(fa, {
+        onEnter: function (x) { delete fpMap[x[0].toString()]; }
+      });
+    }
+    var mma = Module.findExportByName('libc.so', 'mmap');
+    if (mma !== null) {
+      Interceptor.attach(mma, {
+        onEnter: function (x) {
+          var fd = x[4].toInt32();
+          this.p = fMap[fd];
+          this.l = x[1].toInt32();
+        },
+        onLeave: function (r) {
+          if (this.p === undefined) return;
+          send({ ev: 'fio', op: 'mmap', path: this.p, addr: r.toString(), n: this.l,
+                 head: nhex(r.readByteArray(Math.min(this.l, 96))) });
+        }
+      });
+    }
+    send({ ev: 'hook', msg: 'native fio tap installed' });
+  } catch (e) {
+    send({ ev: 'hook', msg: 'native fio tap failed: ' + e });
+  }
+})();
+
+// ---- libmetasec pins — poll for the guest .so, then install ----
+var N_DUMPED = false;
+function findMetaBase() {
+  var ranges = Process.enumerateRanges('r--');
+  for (var i = 0; i < ranges.length; i++) {
+    var r = ranges[i];
+    if (r.file && r.file.path &&
+        r.file.path.indexOf('metasec') >= 0 && r.base.and(0xfff).isNull()) {
+      try {
+        var h = new Uint8Array(r.base.readByteArray(0x14));
+        if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c && h[3] === 0x46) {
+          return r.base;
+        }
+      } catch (e) {}
+    }
+  }
+  try {
+    var m = Process.findModuleByName('libmetasec_ov.so');
+    if (m !== null) return m.base;
+  } catch (e) {}
+  return null;
+}
+
+function installMetaTaps(base) {
+  send({ ev: 'memdump', msg: 'native guest base=' + base });
+  function hdr(p) { try { return nhex(p.readByteArray(16)); } catch (e) { return null; } }
+  function offOf(lr) {
+    try { return '+0x' + lr.sub(base).toString(16); } catch (e) { return String(lr); }
+  }
+
+  // crypto tap
+  var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
+               0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
+  CT_VA.forEach(function (va) {
+    try {
+      Interceptor.attach(base.add(va), {
+        onEnter: function (x) {
+          var k = null, inp = null;
+          try { k = hdr(ptr(x[0].toString())); } catch (e) {}
+          try { inp = hdr(ptr(x[2].toString())); } catch (e) {}
+          var st = [];
+          try {
+            var sp = this.context.sp;
+            for (var i = 0; i < 4; i++) st.push(nr32(sp.add(4 * i)));
+          } catch (e) {}
+          send({ ev: 'cryptap', va: va,
+                 r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                     x[3].toString()],
+                 key: k, inp: inp, st: st.map(String) });
+        }
+      });
+    } catch (e) {}
+  });
+  send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
+
+  // xg pins
+  try {
+    Interceptor.attach(base.add(0x5a250), {
+      onEnter: function (x) {
+        send({ ev: 'xgtap', site: 'xg12-entry',
+               in: [x[0].toString(), x[1].toString(), x[2].toString(),
+                    x[3].toString()],
+               in1_10: npmem(ptr(x[1].toString()).add(0x10), 4),
+               in1_14: npmem(ptr(x[1].toString()).add(0x14), 4),
+               st: [nr32(this.context.sp), nr32(this.context.sp.add(4)),
+                    nr32(this.context.sp.add(8)), nr32(this.context.sp.add(12)),
+                    nr32(this.context.sp.add(16)), nr32(this.context.sp.add(20))].map(String),
+               in0m: npmem(x[0], 32), in1m: npmem(x[1], 64),
+               in2m: npmem(x[2], 32) });
+      }
+    });
+    send({ ev: 'xgtap', msg: 'xg12 installed' });
+  } catch (e) { send({ ev: 'xgtap', msg: 'xg12 failed: ' + e }); }
+  try {
+    Interceptor.attach(base.add(0x5ba6c), {
+      onEnter: function (x) {
+        send({ ev: 'xgtap', site: 'ctx-scalars',
+               r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                   x[3].toString()],
+               r0_10: npmem(ptr(x[0].toString()).add(0x10), 4),
+               r0_14: npmem(ptr(x[0].toString()).add(0x14), 4),
+               r0m: npmem(x[0], 48) });
+      }
+    });
+    send({ ev: 'xgtap', msg: 'ctx-scalars installed' });
+  } catch (e) { send({ ev: 'xgtap', msg: 'ctx failed: ' + e }); }
+  [0xae774, 0xae82c].forEach(function (va) {
+    try {
+      Interceptor.attach(base.add(va), {
+        onEnter: function (x) {
+          send({ ev: 'xgtap', site: 'ticket-' + va.toString(16),
+                 r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                     x[3].toString()],
+                 a0: npmem(x[0], 64), a1: npmem(x[1], 64),
+                 a2: npmem(x[2], 64) });
+        },
+        onLeave: function (r) {
+          send({ ev: 'xgtap', site: 'ticket-ret-' + va.toString(16),
+                 ret: r.toString(), retm: npmem(r, 96) });
+        }
+      });
+    } catch (e) {}
+  });
+  send({ ev: 'xgtap', msg: 'ticket installed' });
+
+  // PLT taps
+  var PLT = { fopen: 0x13f50, fread: 0x13f74, stat: 0x13ee4,
+              access: 0x1422c, opendir: 0x13d04, readdir: 0x13d10,
+              lstat: 0x13e84, fstatat: 0x13dd0, fstat: 0x13f2c,
+              close: 0x13f38, read: 0x141cc, munmap: 0x13e3c,
+              mkdir: 0x14244, unlink: 0x14238, rename: 0x14250 };
+  var guestFp = {};
+  Object.keys(PLT).forEach(function (nm) {
+    try {
+      Interceptor.attach(base.add(PLT[nm]), {
+        onEnter: function (x) {
+          var a0 = x[0];
+          var path = null;
+          if (nm === 'fopen' || nm === 'stat' || nm === 'lstat' ||
+              nm === 'access' || nm === 'opendir' || nm === 'mkdir' ||
+              nm === 'unlink' || nm === 'fstatat') {
+            try { path = a0.readCString(); } catch (e) {}
+            this.path = path;
+          } else if (nm === 'fread' || nm === 'close' || nm === 'read') {
+            path = guestFp[a0.toString()];
+            this.fp = a0.toString();
+          }
+          var ev = { ev: 'plttap', fn: nm, at: offOf(this.context.lr) };
+          if (path) ev.path = path;
+          if (nm === 'fread') { ev.n = x[1].toInt32() * x[2].toInt32(); this.buf = x[0]; }
+          send(ev);
+        },
+        onLeave: function (r) {
+          if (this.path !== undefined && this.path !== null &&
+              /msdata|mssdk|\.ms[pf]/.test(this.path)) {
+            guestFp[r.toString()] = this.path;
+          }
+          if (this.buf !== undefined) {
+            var h = null;
+            try { h = nhex(this.buf.readByteArray(48)); } catch (e) {}
+            send({ ev: 'plttap', fn: 'fread-data', path: guestFp[this.fp], head: h });
+          }
+          if (nm === 'close' && this.fp !== undefined) delete guestFp[this.fp];
+        }
+      });
+    } catch (e) {}
+  });
+  send({ ev: 'plttap', msg: 'installed ' + Object.keys(PLT).length });
+
+  // svc trampoline tap: ARM svc at base+0xece3c, r7=nr, lr names caller
+  var svcFd = {};
+  var SVC_OPEN = { 5: 1, 322: 1 }, SVC_PATHA = { 33: 1, 195: 1, 196: 1,
+    10: 1, 38: 1, 39: 1, 40: 1, 85: 1, 397: 1, 334: 1 };
+  var SVC_READ = { 3: 1, 17: 1, 180: 1, 197: 1 }, SVC_CLOSE = 6;
+  var SVC_NRNAME = { 3: 'read', 4: 'write', 5: 'open', 6: 'close',
+    10: 'unlink', 33: 'access', 38: 'rename', 39: 'mkdir',
+    40: 'rmdir', 85: 'readlink', 91: 'munmap', 192: 'mmap2',
+    195: 'stat64', 196: 'lstat64', 197: 'fstat64', 217: 'getdents64',
+    281: 'epollw', 322: 'openat', 334: 'faccessat', 384: 'getrandom',
+    397: 'statx' };
+  try {
+    Interceptor.attach(base.add(0xece3c), {
+      onEnter: function (x) {
+        var nr = this.context.r7.toInt32();
+        var at = offOf(this.context.lr);
+        var ev = { ev: 'svctap', nr: nr, at: at,
+                   nm: SVC_NRNAME[nr] || 'nr' + nr };
+        if (SVC_OPEN[nr] || SVC_PATHA[nr]) {
+          try { this.path = x[0].readCString(); ev.path = this.path; } catch (e) {}
+        } else if (SVC_READ[nr]) {
+          var fd = x[0].toInt32();
+          ev.fd = fd;
+          if (svcFd[fd]) ev.path = svcFd[fd];
+          if (nr === 3) { this.rbuf = x[1]; this.rn = x[2].toInt32(); }
+        } else if (nr === SVC_CLOSE) {
+          var cfd = x[0].toInt32();
+          if (svcFd[cfd]) { ev.fd = cfd; ev.path = svcFd[cfd]; }
+          delete svcFd[cfd];
+        } else {
+          ev.a = [x[0].toString(), x[1].toString(), x[2].toString()];
+        }
+        send(ev);
+      },
+      onLeave: function (r) {
+        var fd = r.toInt32();
+        if (fd >= 0 && this.path !== undefined && this.path !== null &&
+            /\.ms[pf]|msdata|mssdk/.test(this.path)) {
+          svcFd[fd] = this.path;
+        }
+        if (this.rbuf !== undefined) {
+          var h = null;
+          try { h = nhex(this.rbuf.readByteArray(Math.min(this.rn, 48))); } catch (e) {}
+          send({ ev: 'svctap', nm: 'read-data', at: offOf(this.context.lr),
+                 head: h, n: this.rn });
+        }
+      }
+    });
+    send({ ev: 'svctap', msg: 'installed' });
+  } catch (e) { send({ ev: 'svctap', msg: 'failed: ' + e }); }
+
+  // registry head + nodes (raw, decoded offline)
+  try {
+    var mbase = base.add(0x13f42c);
+    send({ ev: 'regmap', base: String(mbase),
+           head: nhex(mbase.readByteArray(0x40)) });
+    var nodes = [], seen = {};
+    [nr32(mbase), nr32(mbase.add(4))].forEach(function (root) {
+      var stack = [root];
+      while (stack.length && nodes.length < 64) {
+        var n = stack.pop() >>> 0;
+        if (n === 0 || seen[n] || n < 0x10000) continue;
+        seen[n] = 1;
+        var np = ptr(np32(n));
+        var raw;
+        try { raw = nhex(np.readByteArray(0x20)); }
+        catch (e) { continue; }
+        var l = nr32(np), rr = nr32(np.add(4));
+        nodes.push({ addr: np32(n), raw: raw });
+        if (l > 0x10000) stack.push(l);
+        if (rr > 0x10000) stack.push(rr);
+      }
+    });
+    send({ ev: 'regmap-nodes', nodes: nodes });
+    // config object + .data/.bss segment
+    send({ ev: 'cfg', data: nhex(base.add(0x1403e8).readByteArray(0x400)) });
+    var seg2 = base.add(0x1306c0), SZ = 0xfa7c, CH = 0x4000;
+    for (var c = 0; c < SZ; c += CH) {
+      var n2 = Math.min(CH, SZ - c);
+      send({ ev: 'seg2', off: '0x' + c.toString(16),
+             data: nhex(seg2.add(c).readByteArray(n2)) });
+    }
+  } catch (e) { send({ ev: 'memdump', msg: 'native dump failed: ' + e }); }
+  send({ ev: 'memdump', msg: 'native done' });
+}
+
+var nPoll = setInterval(function () {
+  if (N_DUMPED) { clearInterval(nPoll); return; }
+  var base = findMetaBase();
+  if (base !== null) {
+    N_DUMPED = true;
+    try { installMetaTaps(base); } catch (e) {
+      send({ ev: 'memdump', msg: 'installMetaTaps failed: ' + e });
+    }
+    clearInterval(nPoll);
+  }
+}, 500);
+setTimeout(function () { clearInterval(nPoll); }, 120000);
+send({ ev: 'hook', msg: 'native agent loaded' });
