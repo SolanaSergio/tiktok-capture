@@ -69,6 +69,7 @@ echo "   booted:  $BOOTED"
 docker ps -a --format '{{.Names}} {{.Status}}'
 if [ "$BOOTED" != "1" ]; then
   echo "== boot diagnostics =="
+  echo "-- docker logs --";       docker logs "$CONTAINER" 2>&1 | tail -60
   echo "-- procs --";            dc "ps -A | grep -E 'zygote|system_server|servicemanager|netd|init' | grep -v grep"
   echo "-- sockets --";          dc "ls -l /dev/socket/ 2>/dev/null | head -20"
   echo "-- native bridge --";    dc "getprop | grep -iE 'native.bridge|ndk|abilist|zygote|isa'"
