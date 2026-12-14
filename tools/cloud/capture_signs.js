@@ -652,6 +652,59 @@ function doHook() {
         } catch (e) {}
       });
       send({ ev: 'plttap', msg: 'installed ' + Object.keys(PLT).length });
+      // svc trampoline tap: ALL raw syscalls ride base+0xece40
+      // (ARM: svc #0; pop {r4-r7,pc}) — caller lr identifies the stub,
+      // r7 = nr, r0-r5 = args. fd->path tracked for .ms* reads.
+      var svcFd = {};
+      var SVC_OPEN = { 5: 1, 322: 1 }, SVC_PATHA = { 33: 1, 195: 1, 196: 1,
+        10: 1, 38: 1, 39: 1, 40: 1, 85: 1, 397: 1, 334: 1 };
+      var SVC_READ = { 3: 1, 17: 1, 180: 1, 197: 1 }, SVC_CLOSE = 6;
+      var SVC_NRNAME = { 3: 'read', 4: 'write', 5: 'open', 6: 'close',
+        10: 'unlink', 33: 'access', 38: 'rename', 39: 'mkdir',
+        40: 'rmdir', 85: 'readlink', 91: 'munmap', 192: 'mmap2',
+        195: 'stat64', 196: 'lstat64', 197: 'fstat64', 217: 'getdents64',
+        281: 'epollw', 322: 'openat', 334: 'faccessat', 384: 'getrandom',
+        397: 'statx' };
+      try {
+        Interceptor.attach(base.add(0xece40), {
+          onEnter: function (x) {
+            var nr = this.context.r7.toInt32();
+            var at = offOf(this.context.lr);
+            var ev = { ev: 'svctap', nr: nr, at: at,
+                       nm: SVC_NRNAME[nr] || 'nr' + nr };
+            if (SVC_OPEN[nr] || SVC_PATHA[nr]) {
+              try { this.path = x[0].readCString(); ev.path = this.path; } catch (e) {}
+            } else if (SVC_READ[nr]) {
+              var fd = x[0].toInt32();
+              ev.fd = fd;
+              if (svcFd[fd]) ev.path = svcFd[fd];
+              if (nr === 3) { this.rbuf = x[1]; this.rn = x[2].toInt32(); }
+            } else if (nr === SVC_CLOSE) {
+              var cfd = x[0].toInt32();
+              if (svcFd[cfd]) { ev.fd = cfd; ev.path = svcFd[cfd]; }
+              delete svcFd[cfd];
+            } else {
+              ev.a = [x[0].toString(), x[1].toString(), x[2].toString()];
+            }
+            send(ev);
+          },
+          onLeave: function (r) {
+            var fd = r.toInt32();
+            var p = this.path;
+            if (fd >= 0 && this.path !== undefined && this.path !== null &&
+                /\.ms[pf]|msdata|mssdk/.test(this.path)) {
+              svcFd[fd] = this.path;
+            }
+            if (this.rbuf !== undefined) {
+              var h = null;
+              try { h = hex(this.rbuf.readByteArray(Math.min(this.rn, 48))); } catch (e) {}
+              send({ ev: 'svctap', nm: 'read-data', at: offOf(this.context.lr),
+                     head: h, n: this.rn });
+            }
+          }
+        });
+        send({ ev: 'svctap', msg: 'installed' });
+      } catch (e) { send({ ev: 'svctap', msg: 'failed: ' + e }); }
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
