@@ -649,11 +649,13 @@ function installMetaTaps(base) {
       },
       onLeave: function (r) {
         if (ORACLE.cOp === 0x3000001 && INSIGN > 0) INSIGN--;
-        // decode String[] / Long returns via env fns (vtable idx 171/173/169)
+        // op-aware ret decode: 0x3000001 -> String[], 0x4000002 -> Long;
+        // anything else emits raw (GetArrayLength on non-array faults)
         var env = ORACLE.cEnv;
         var out = { ev: 'ka-ret', ret: r.toString() };
         try {
-          if (!r.isNull() && jniTab !== null && env !== undefined) {
+          if (!r.isNull() && jniTab !== null && env !== undefined &&
+              ORACLE.cOp === 0x3000001) {
             var gl = jcall(171, 'int', ['pointer', 'pointer']);
             var ge = jcall(173, 'pointer', ['pointer', 'pointer', 'int']);
             if (gl !== null && ge !== null) {
@@ -700,10 +702,16 @@ function installMetaTaps(base) {
   try {
     var SIGNSITES = [0x34e08, 0x34e9c, 0x614d0, 0xd1930, 0xd0c88,
                      0xd0bb0, 0xd03e0, 0xd0488, 0x2a9a0, 0xd047c, 0xdcdfa];
+    var signSeen = {};
     SIGNSITES.forEach(function (off) {
       try {
         Interceptor.attach(base.add(off | 1), {
           onEnter: function () {
+            // per-(site,lr) dedupe — shared helpers like 0xdcdfa fire
+            // 1000+/cycle; send() on the target thread is expensive.
+            var key = off + '@' + offOf(this.context.lr);
+            if (INSIGN <= 0 && signSeen[key]) return;
+            signSeen[key] = 1;
             send({ ev: 'signtap', off: '0x' + off.toString(16),
                    insign: INSIGN, lr: offOf(this.context.lr),
                    a: [String(this.context.r0), String(this.context.r1),
