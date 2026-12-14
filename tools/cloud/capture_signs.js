@@ -79,7 +79,21 @@ function frameOf(a) {
   return a.toString();
 }
 
-Java.perform(function () {
+var JV_TRIES = 0;
+function whenJava(fn) {
+  // arm64-native path: frida attaches before ART initialises in the
+  // spawned process — Java.perform throws 'Java API not available'.
+  // Retry until the bridge is up (~20s budget), then install once.
+  JV_TRIES++;
+  try {
+    Java.perform(fn);
+  } catch (e) {
+    if (JV_TRIES < 40) setTimeout(function () { whenJava(fn); }, 500);
+    else send({ ev: 'error', desc: 'java never ready: ' + e });
+  }
+}
+
+whenJava(function () {
   // crash-vector suppression: every app .so except libmetasec_ov.so is
   // zoin-delivered; until the download lands, lynx/krypton service threads
   // deref a null native handle and kill the process ~1.5s in. Stopping
