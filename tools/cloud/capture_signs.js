@@ -13,12 +13,14 @@ function desc(o) {
     var cls = o.getClass().getName();
     // byte[] -> b64 so seed responses / sign outputs survive the trip
     if (cls === '[B') {
-      var cap = Math.min(o.length, 8192);
+      var RA0 = Java.use('java.lang.reflect.Array');
+      var olen = RA0.getLength(o);
+      var cap = Math.min(olen, 8192);
       var js = [];
-      for (var i = 0; i < cap; i++) js.push(o[i]);
+      for (var i = 0; i < cap; i++) js.push(RA0.getByte(o, i));
       var BA = Java.use('java.util.Base64');
       return { cls: cls, b64: BA.getEncoder().encodeToString(Java.array('byte', js)),
-               len: o.length };
+               len: olen };
     }
     // arrays (incl. byte[] / String[]) via reflection
     if (cls.charAt(0) === '[') {
@@ -29,13 +31,15 @@ function desc(o) {
         var el = RA.get(o, i);
         if (el !== null) {
           try {
-            if (el.getClass().getName() === '[B') {
-              var cap2 = Math.min(el.length, 8192);
+            var ecn = el.getClass().getName();
+            if (ecn === '[B') {
+              var elen = RA.getLength(el);
+              var cap2 = Math.min(elen, 8192);
               var js2 = [];
-              for (var j = 0; j < cap2; j++) js2.push(el[j]);
+              for (var j = 0; j < cap2; j++) js2.push(RA.getByte(el, j));
               var BA2 = Java.use('java.util.Base64');
               el = 'b64:' + BA2.getEncoder().encodeToString(Java.array('byte', js2)) +
-                   (el.length > cap2 ? '...(' + el.length + 'B)' : '');
+                   (elen > cap2 ? '...(' + elen + 'B)' : '');
             }
           } catch (e2) {}
         }
