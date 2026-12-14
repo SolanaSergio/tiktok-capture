@@ -862,6 +862,41 @@ function installMetaTaps(base) {
     send({ ev: 'signtap', msg: 'installed' });
   } catch (e) { send({ ev: 'signtap', msg: 'failed: ' + e }); }
 
+  // vmtap: the 83 VM opcode-handler fns (from metasec-vm-dispatch-map)
+  // counted inside vs outside sign windows — the histogram is the sign
+  // program's opcode outline; crypto ops in it name the cipher family.
+  var VMOPS = [0x2b930,0x2ba8c,0x2bb4c,0x2bbb0,0x2bc14,0x2bd48,0x2bebc,
+    0x2bf74,0x2c1e0,0x2c3b0,0x2c46c,0x2c4d4,0x2c540,0x2c664,0x2c71c,
+    0x2c85c,0x2c9e4,0x2ca98,0x2caec,0x2cbf4,0x2cc9c,0x2cdb0,0x2cf14,
+    0x2d05c,0x2d1a8,0x2d2fc,0x2d3b0,0x2d4f4,0x2d69c,0x2d824,0x2d8e8,
+    0x2d9f4,0x2dbb4,0x2dd6c,0x2de3c,0x2deb4,0x2dfd4,0x2e088,0x2e128,
+    0x2e300,0x2e498,0x2e630,0x2e654,0x2e720,0x2e9a4,0x2ea6c,0x2ecf8,
+    0x2ed54,0x2ee5c,0x2ef4c,0x2f224,0x2f414,0x2f574,0x2f73c,0x2f88c,
+    0x2fa28,0x2fc34,0x2fddc,0x2ff60,0x300ac,0x30134,0x303b4,0x30454,
+    0x306d0,0x30790,0x309a8,0x30a80,0x30e0c,0x30fa0,0x31244,0x3149c,
+    0x316d8,0x3182c,0x3192c,0x31a28,0x31ab4,0x31c04,0x31d2c,0x31e90,
+    0x320b4,0x3226c,0x33004,0x346ec];
+  var vmtIn = {}, vmtOut = {}, vmtFlushed = false;
+  VMOPS.forEach(function (off) {
+    try {
+      Interceptor.attach(base.add(off | 1), {
+        onEnter: function () {
+          if (INSIGN > 0) vmtIn[off] = (vmtIn[off] || 0) + 1;
+          else vmtOut[off] = (vmtOut[off] || 0) + 1;
+        }
+      });
+    } catch (e) {}
+  });
+  send({ ev: 'vmtap', msg: 'installed ' + VMOPS.length });
+  setInterval(function () {
+    try {
+      var kin = Object.keys(vmtIn), kout = Object.keys(vmtOut);
+      if (!kin.length && !kout.length) return;
+      send({ ev: 'vmtap', in: vmtIn, out: vmtOut });
+      vmtIn = {}; vmtOut = {};
+    } catch (e) {}
+  }, 8000);
+
   // registry head + nodes (raw, decoded offline)
   try {
     var mbase = base.add(0x13f42c);
