@@ -198,9 +198,13 @@ function installMetaTaps(base) {
     try { return '+0x' + lr.sub(base).toString(16); } catch (e) { return String(lr); }
   }
 
-  // crypto tap
-  var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
-               0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
+  // crypto tap — every target is Thumb (dev hooks file documents this:
+  // `hookAddr(base, off) = base.add(off | 1)`; the crypto descriptor array
+  // itself holds odd values dcdfb/5dd01/dcbe7/...). Hooking even = ARM-mode
+  // trampoline = SIGILL the moment the function is called — that is what
+  // killed every synthetic oracle call and all cryptap/xgtap hits.
+  var CT_VA = [0xd6a9d, 0xd6ba9, 0xd69b1, 0xdcbe7, 0x46939, 0x468b9,
+               0x5dd01, 0xc49e9, 0xdcdfb, 0xdcbdb];
   CT_VA.forEach(function (va) {
     try {
       Interceptor.attach(base.add(va), {
@@ -225,7 +229,7 @@ function installMetaTaps(base) {
 
   // xg pins
   try {
-    Interceptor.attach(base.add(0x5a250), {
+    Interceptor.attach(base.add(0x5a251), {
       onEnter: function (x) {
         send({ ev: 'xgtap', site: 'xg12-entry',
                in: [x[0].toString(), x[1].toString(), x[2].toString(),
@@ -242,7 +246,7 @@ function installMetaTaps(base) {
     send({ ev: 'xgtap', msg: 'xg12 installed' });
   } catch (e) { send({ ev: 'xgtap', msg: 'xg12 failed: ' + e }); }
   try {
-    Interceptor.attach(base.add(0x5ba6c), {
+    Interceptor.attach(base.add(0x5ba6d), {
       onEnter: function (x) {
         send({ ev: 'xgtap', site: 'ctx-scalars',
                r: [x[0].toString(), x[1].toString(), x[2].toString(),
@@ -254,7 +258,7 @@ function installMetaTaps(base) {
     });
     send({ ev: 'xgtap', msg: 'ctx-scalars installed' });
   } catch (e) { send({ ev: 'xgtap', msg: 'ctx failed: ' + e }); }
-  [0xae774, 0xae82c].forEach(function (va) {
+  [0xae775, 0xae82d].forEach(function (va) {
     try {
       Interceptor.attach(base.add(va), {
         onEnter: function (x) {

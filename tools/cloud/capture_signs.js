@@ -600,8 +600,8 @@ function doHook() {
       // the XTEA core — whichever path .msp decrypt rides, we catch
       // (key, input, mode, rounds) live.
       function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
-      var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
-                   0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
+      var CT_VA = [0xd6a9d, 0xd6ba9, 0xd69b1, 0xdcbe7, 0x46939, 0x468b9,
+                   0x5dd01, 0xc49e9, 0xdcdfb, 0xdcbdb];
       CT_VA.forEach(function (va) {
         try {
           Interceptor.attach(base.add(va), {
@@ -630,7 +630,7 @@ function doHook() {
         try { return hex(ptr(p.toString()).readByteArray(n)); } catch (e) { return null; }
       }
       try {
-        Interceptor.attach(base.add(0x5a250), {
+        Interceptor.attach(base.add(0x5a251), {
           onEnter: function (x) {
             send({ ev: 'xgtap', site: 'xg12-entry',
                    in: [x[0].toString(), x[1].toString(), x[2].toString(),
@@ -647,7 +647,7 @@ function doHook() {
         send({ ev: 'xgtap', msg: 'xg12 installed' });
       } catch (e) { send({ ev: 'xgtap', msg: 'xg12 failed: ' + e }); }
       try {
-        Interceptor.attach(base.add(0x5ba6c), {
+        Interceptor.attach(base.add(0x5ba6d), {
           onEnter: function (x) {
             send({ ev: 'xgtap', site: 'ctx-scalars',
                    r: [x[0].toString(), x[1].toString(), x[2].toString(),
@@ -659,7 +659,7 @@ function doHook() {
         });
         send({ ev: 'xgtap', msg: 'ctx-scalars installed' });
       } catch (e) { send({ ev: 'xgtap', msg: 'ctx failed: ' + e }); }
-      [0xae774, 0xae82c].forEach(function (va) {
+      [0xae775, 0xae82d].forEach(function (va) {
         try {
           Interceptor.attach(base.add(va), {
             onEnter: function (x) {
