@@ -362,7 +362,7 @@ function doHook() {
     return result;
   };
   // generic opcode caller — e.g. callk(0x5000001, 'sdi_v2') for SDI probes
-  rpc.exports.callk = function (op, strArg) {
+  rpc.exports.callk = function (op, strArg, b64arg) {
     var result = null, err = null;
     Java.perform(function () {
       try {
@@ -370,8 +370,14 @@ function doHook() {
         if (hObj === null) { err = 'no handle yet'; return; }
         var RA = Java.use('java.lang.reflect.Array');
         var JStr = Java.use('java.lang.String');
-        var arr = RA.newInstance(JStr.class, 0);
-        var ret = callKA(op, hObj, strArg === '' ? null : strArg, arr, []);
+        var objArg;
+        if (b64arg) {
+          var dec = Java.use('java.util.Base64').getDecoder().decode(b64arg);
+          objArg = dec;   // real byte[] — 0x1000001 decode-string op wants it
+        } else {
+          objArg = RA.newInstance(JStr.class, 0);
+        }
+        var ret = callKA(op, hObj, strArg === '' ? null : strArg, objArg, []);
         result = ret === null ? null : String(ret);
       } catch (e) { err = String(e); }
     });

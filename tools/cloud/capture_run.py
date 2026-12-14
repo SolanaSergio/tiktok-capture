@@ -12,6 +12,23 @@ DURATION = int(sys.argv[1]) if len(sys.argv) > 1 else 480
 CONTAINER = 'redroid'
 DC_MODE = os.environ.get('DC', 'docker')
 
+# (handle-id, b64 cipher) sealed-string pairs harvested from live captures —
+# fed back through callk(0x1000001) to verify decoder determinism.
+DEC_SWEEP = [
+    ('d0088c', 'Oz9QSAZgZg=='),          # .msdata
+    ('1a00dc', 'KHdXVA=='),              # http
+    ('5ac03f', 'LHcEVA=='),              # http (2nd handle)
+    ('5d470a', 'amtU'),                  # .ms
+    ('81521c', 'KjxLCAxtLxVgYycwQwg='),  # TTNetInit
+    ('bdd986', 'e2kEWTggaEE='),          # host_aid
+    ('39511f', 'MT9Neg94NA=='),          # sdk_aid
+    ('e9106d', 'Zj5SSxtnUypMcw=='),      # reportURLs
+    ('f70f65', 'VDpNBgwscVtVL2cw'),      # Content-Type
+    ('4d2783', 'PStVV0ooOEJqYw=='),      # x-tt-logid
+    ('48e6f9', 'PXcCVhQ8MgghYzYuW1Y='),  # x-tt-request-tag
+    ('dc7d7a', 'YzERXlglKRIyeXRtVBg='),  # v05.03.04-alpha.2
+]
+
 def dc(cmd, tries=3, cap=60):
     """run cmd on-device; returns stdout ('' on failure)."""
     if DC_MODE == 'adb':
@@ -395,6 +412,30 @@ def main():
             print(line[:2000], flush=True)
             f.write(line + '\n')
             time.sleep(0.3)
+
+        # decode-sweep: re-query sealed strings seen this run through the
+        # oracle — confirms 0x1000001 is a pure (handle,cipher)->str decoder
+        # and grows the dictionary for handles not yet naturally invoked.
+        import base64 as _b64
+        for hstr, b64c in DEC_SWEEP[:12]:
+            if getattr(sess, 'is_detached', False):
+                break
+            box = {}
+            def _dcall(h=hstr, b=b64c):
+                try:
+                    box['res'] = script.exports.callk(0x1000001, h, b)
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_dcall, daemon=True)
+            t.start()
+            t.join(15)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'dec_probe', 'h': hstr, 'b64': b64c,
+                               'res': res})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
+            time.sleep(0.2)
 
         # hold teardown until the guest-memory dump lands (ctx bucket is
         # sent first; only the early cycles need the full dump)
