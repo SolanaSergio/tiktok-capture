@@ -577,7 +577,6 @@ function doHook() {
       }
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
-      hookFamily();
       // crypto tap: hook every fn the crypto descriptor points at +
       // the XTEA core — whichever path .msp decrypt rides, we catch
       // (key, input, mode, rounds) live.
@@ -798,6 +797,7 @@ function doHook() {
           }
           budget -= cap;
         });
+      hookFamily();   // last — it can wedge under libndk_translation
         send({ ev: 'memdump', msg: 'bucket dump done, ' + bks.length +
                ' buckets' });
       }
