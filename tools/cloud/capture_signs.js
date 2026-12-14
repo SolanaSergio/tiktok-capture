@@ -258,18 +258,6 @@ function doHook() {
       if (arguments[0] === 67108866 && ret !== null) {
         try { mintedHandle = String(ret); } catch (e) {}
       }
-      // caller identification for the SDI-relevant opcodes — a Java stack
-      // shows which app class pushes ids / registers callbacks
-      var op0 = arguments[0];
-      if (op0 === 0x5000001 || op0 === 0x2000002 || op0 === 0x2000003 ||
-          op0 === 0x2000004 || op0 === 0x2000009) {
-        try {
-          var st = Java.use('android.util.Log')
-            .getStackTraceString(Java.use('java.lang.Throwable').$new());
-          send({ ev: 'caller', op: op0,
-                 stack: st.split('\n').slice(3, 9).join(' | ') });
-        } catch (e) {}
-      }
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -402,6 +390,69 @@ function doHook() {
   // agent-mutex deadlock). We dump: opcode->handler registry (std::__tree
   // at base+0x13f42c), the module ctx a handle points at, the config
   // object, and the whole .data/.bss segment (globals the service reads).
+  // ---- mobsec/security-facade family hooks ----
+  // Hook every declared method of classes in the metasec facade family.
+  // Native->Java JNI invocations (callback objects registered via
+  // 0x5000001) DO surface through Java hooks; sdi getters will too.
+  var famHooked = false;
+  function hookFamily() {
+    if (famHooked) return;
+    famHooked = true;
+    Java.perform(function () {
+      var skip = {'ms.bd.o.k': 1, 'com.bytedance.mobsec.metasec.ov.MS': 1,
+                  'java.lang.Thread': 1};
+      var re = /mobsec|metasec|matrix|DmtSec|SecApi|X\.0Arm|X\.0BnU|TTNet/i;
+      var classes = Java.enumerateLoadedClassesSync().filter(function (c) {
+        return re.test(c) && c.indexOf('android.') !== 0 &&
+               c.indexOf('java.') !== 0 && !skip[c];
+      });
+      send({ ev: 'fam', msg: 'matched ' + classes.length + ' classes',
+             classes: classes });
+      classes.forEach(function (cn) {
+        var cls;
+        try { cls = Java.use(cn); } catch (e) { return; }
+        var ms;
+        try { ms = cls.class.getDeclaredMethods(); } catch (e) { return; }
+        var n = 0;
+        ms.forEach(function (m) {
+          if (n > 24) return;
+          var name = m.getName();
+          var mref;
+          try { mref = cls[name]; } catch (e) { return; }
+          if (!mref || !mref.overloads) return;
+          var sig = cn + '.' + name;
+          try {
+            mref.overloads.forEach(function (ov) {
+              var calls = 0;
+              ov.implementation = function () {
+                calls++;
+                var logit = calls <= 8;
+                var args = [];
+                if (logit) {
+                  for (var i = 0; i < arguments.length; i++) {
+                    var a = arguments[i];
+                    try { args.push((a !== null && typeof a === 'object') ? desc(a) : a); }
+                    catch (e) { args.push('?'); }
+                  }
+                }
+                var ret = ov.apply(this, arguments);
+                if (logit) {
+                  send({ ev: 'famcall', m: sig, args: args, ret: desc(ret) });
+                } else if (calls === 9) {
+                  send({ ev: 'famcall', m: sig, args: ['<throttled>'], ret: null });
+                }
+                return ret;
+              };
+            });
+            n++;
+          } catch (e) {}
+        });
+        send({ ev: 'fam', msg: 'hooked ' + n + ' methods on ' + cn });
+      });
+    });
+  }
+  rpc.exports.hookfamily = function () { famHooked = false; hookFamily(); };
+
   var dumpDone = false;
   function hex(b) {
     var u = new Uint8Array(b), s = '';
@@ -450,32 +501,33 @@ function doHook() {
       }
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
-      // registry: std::__tree head at bias+0x13f42c; nodes {left@0,right@4,
-      // parent@8,black@0xc,key@0x10,val@0x14}; root=[base+4]
+      hookFamily();
+      // registry: std::__tree head at bias+0x13f42c. Layout differs per
+      // libc++ — dump raw bytes of the head and every reachable node so
+      // the layout can be decoded offline instead of assumed here.
       var mbase = base.add(0x13f42c);
-      var root = r32(mbase.add(4));
-      var nodes = [], stack = [root], seen = {};
       function hp32(v) { return '0x' + (v >>> 0).toString(16); }
-      while (stack.length && nodes.length < 64) {
-        var n = stack.pop();
-        if (n === 0 || seen[n]) continue;
-        seen[n] = 1;
-        var np = ptr(hp32(n));
-        var l = r32(np), rr = r32(np.add(4));
-        nodes.push({
-          addr: hp32(n),
-          left: hp32(l), right: hp32(rr),
-          parent: hp32(r32(np.add(8))),
-          key: hp32(r32(np.add(0x10))),
-          val: hp32(r32(np.add(0x14))),
-          x18: hp32(r32(np.add(0x18))),
-        });
-        if (l) stack.push(l);
-        if (rr) stack.push(rr);
-      }
       send({ ev: 'regmap', base: String(mbase),
-             head0: hp32(r32(mbase)),
-             root: hp32(root), nodes: nodes });
+             head: hex(mbase.readByteArray(0x40)) });
+      var nodes = [], seen = {};
+      // try both plausible roots: begin_node@0 and __end_node.__left_@4
+      [r32(mbase), r32(mbase.add(4))].forEach(function (root) {
+        var stack = [root];
+        while (stack.length && nodes.length < 64) {
+          var n = stack.pop() >>> 0;
+          if (n === 0 || seen[n] || n < 0x10000) continue;
+          seen[n] = 1;
+          var np = ptr(hp32(n));
+          var raw;
+          try { raw = hex(np.readByteArray(0x20)); }
+          catch (e) { continue; }
+          var l = r32(np), rr = r32(np.add(4));
+          nodes.push({ addr: hp32(n), raw: raw });
+          if (l > 0x10000) stack.push(l);
+          if (rr > 0x10000) stack.push(rr);
+        }
+      });
+      send({ ev: 'regmap-nodes', nodes: nodes });
       // module ctx: first real handle (prefer sign, skip '0' sentinels)
       var hv = null;
       [signHandle, mintedHandle, ctxHandle].forEach(function (h) {
@@ -636,49 +688,6 @@ function doHook() {
       } catch (e) { /* keep polling */ }
     });
   }, 250);
-
-  // bridge classes: the native side calls back into Java through these
-  // (com.bytedance.mobsec.matrix.MSJavaCppBridge + kin) — hook every
-  // declared method so metasec->Java traffic (incl. SDI fields) logs.
-  try {
-    var seen = {};
-    var BRIDGE_RE = /^(com\.bytedance|ms\.)/i;
-    var BRIDGE2_RE = /mobsec|matrix|MSJavaCpp|bytedance/i;
-    Java.enumerateLoadedClasses({
-      onMatch: function (cn) {
-        if (!(BRIDGE_RE.test(cn) && BRIDGE2_RE.test(cn)) || seen[cn]) return;
-        seen[cn] = 1;
-        try {
-          var cls = Java.use(cn);
-          cls.class.getDeclaredMethods().forEach(function (mm) {
-            var mname = mm.getName();
-            try {
-              cls[mname].overloads.forEach(function (ov2) {
-                ov2.implementation = function () {
-                  var aa = [];
-                  for (var i = 0; i < arguments.length; i++) {
-                    var a = arguments[i];
-                    aa.push((a !== null && typeof a === 'object') ? desc(a) : a);
-                  }
-                  var rr = ov2.apply(this, arguments);
-                  send({ ev: 'cb', cls: cn, m: mname, args: aa,
-                         ret: (rr !== null && typeof rr === 'object') ? desc(rr) : rr });
-                  return rr;
-                };
-              });
-            } catch (e) {}
-          });
-          send({ ev: 'hook', msg: 'bridge hooked ' + cn });
-        } catch (e) {}
-      },
-      onComplete: function () {
-        send({ ev: 'hook', msg: 'bridge enum done' });
-      }
-    });
-  } catch (e) {
-    send({ ev: 'hook', msg: 'bridge hook failed: ' + e });
-  }
-
   send({ ev: 'hook', msg: 'oracle ready' });
   });
 }

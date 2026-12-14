@@ -437,6 +437,36 @@ def main():
             f.write(line + '\n')
             time.sleep(0.2)
 
+        # getter-sweep: opcodes that may return the sdi/token material —
+        # feed each with sdi_key strings, log whatever comes back
+        for op, sarg in ((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
+                         (0x1000010, 'sdi'), (0x1000011, 'sdi'),
+                         (0x1000022, 'sdi_v2'), (0x1000023, 'sdi_v2'),
+                         (0x1000023, 'secdeviceid'),
+                         (0x20001, 'sdi_v2'), (0x20002, 'sdi_v2'),
+                         (0x20002, 'secdeviceid'), (0x30001, 'sdi_v2'),
+                         (0x4000003, 'sdi_v2'), (0x4000004, 'sdi_v2'),
+                         (0x2000005, 'sdi_v2'), (0x2000006, 'sdi_v2'),
+                         (0x200000a, 'sdi_v2')):
+            if getattr(sess, 'is_detached', False):
+                break
+            box = {}
+            def _gcall(o=op, s=sarg):
+                try:
+                    box['res'] = script.exports.callk(o, s)
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_gcall, daemon=True)
+            t.start()
+            t.join(10)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'get_probe', 'op': hex(op),
+                               'sarg': sarg, 'res': res})
+            print(line[:1000], flush=True)
+            f.write(line + '\n')
+            time.sleep(0.15)
+
         # hold teardown until the guest-memory dump lands (ctx bucket is
         # sent first; only the early cycles need the full dump)
         if cycle <= 2 and not getattr(sess, 'is_detached', False):
