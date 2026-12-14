@@ -79,25 +79,34 @@ jobs:
         run: |
           cd tools/cloud
           DEADLINE=$(( $(date +%s) + ${{ fromJSON(inputs.job_minutes) }}*60 - 600 ))
+          pushcap() {
+            # $1=name $2=file — push a blob to caps/<run_id>/$1 on branch caps
+            local B64
+            B64=$(base64 -w0 "$2" 2>/dev/null || true)
+            [ -z "$B64" ] && B64="Cg=="
+            gh api "repos/${{ github.repository }}/contents/caps/${{ github.run_id }}/$1" \
+              -X PUT -f message="cap $1 run ${{ github.run_id }}" \
+              -f content="$B64" -f branch=caps \
+              --jq '.content.name' 2>&1 | tail -1 \
+              || echo "[loop] push FAILED: $1"
+          }
           for i in $(seq 1 ${{ fromJSON(inputs.cycles) }}); do
             [ "$(date +%s)" -ge "$DEADLINE" ] && { echo "[loop] deadline hit at cycle $i"; break; }
             (cd "$GITHUB_WORKSPACE" && git fetch -q origin main \
               && git checkout -q origin/main -- tools/cloud/) \
               && echo "[loop] synced tools/ @ $(git -C "$GITHUB_WORKSPACE" rev-parse --short origin/main)"
+            CYC=$(printf 'cycle-%02d' "$i")
+            echo "[loop] ===== $CYC start $(date -u +%H:%M:%S) ====="
+            { echo "cycle=$i"; date -u; git -C "$GITHUB_WORKSPACE" rev-parse --short origin/main; } \
+              > "/tmp/$CYC.hb.txt"
+            pushcap "$CYC.hb.txt" "/tmp/$CYC.hb.txt"
             rm -f capture.jsonl
-            echo "[loop] ===== cycle $i start $(date -u +%H:%M:%S) ====="
             timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) \
               python3 capture_run.py "${{ inputs.duration }}" || true
             wc -l capture.jsonl || true
-            CYC=$(printf 'cycle-%02d' "$i")
             cp capture.jsonl "/tmp/$CYC.jsonl" 2>/dev/null || true
-            B64=$(base64 -w0 "/tmp/$CYC.jsonl" 2>/dev/null || true)
-            [ -z "$B64" ] && B64="Cg=="
-            gh api "repos/${{ github.repository }}/contents/caps/${{ github.run_id }}/$CYC.jsonl" \
-              -X PUT -f message="cap $CYC run ${{ github.run_id }}" \
-              -f content="$B64" -f branch=caps \
-              --jq '.content.name' 2>&1 | tail -1 || echo "[loop] push failed cycle $i"
-            echo "[loop] ===== cycle $i pushed $(date -u +%H:%M:%S) ====="
+            pushcap "$CYC.jsonl" "/tmp/$CYC.jsonl"
+            echo "[loop] ===== $CYC pushed $(date -u +%H:%M:%S) ====="
           done
 
       - name: upload final artifact
