@@ -8,8 +8,34 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 TRANSLATOR=${TRANSLATOR:-libndk}
-NDK_IMG=redroid-$TRANSLATOR:11.0.0
-[ "$TRANSLATOR" = houdini ] && NB=libhoudini.so || NB=libndk_translation.so
+if [ "$TRANSLATOR" = none ]; then
+  # arm64 host — native execution, no bridge
+  NDK_IMG=redroid/redroid:11.0.0-latest
+  FRIDA_ARCHS="arm arm64"
+  ABI_ARGS=(
+    ro.product.cpu.abilist=arm64-v8a,armeabi-v7a,armeabi
+    ro.product.cpu.abilist64=arm64-v8a
+    ro.product.cpu.abilist32=armeabi-v7a,armeabi
+    ro.dalvik.vm.isa.arm=arm
+    ro.dalvik.vm.isa.arm64=arm64
+  )
+else
+  NDK_IMG=redroid-$TRANSLATOR:11.0.0
+  [ "$TRANSLATOR" = houdini ] && NB=libhoudini.so || NB=libndk_translation.so
+  FRIDA_ARCHS="x86 x86_64"
+  ABI_ARGS=(
+    ro.product.cpu.abilist=x86_64,arm64-v8a,x86,armeabi-v7a,armeabi
+    ro.product.cpu.abilist64=x86_64,arm64-v8a
+    ro.product.cpu.abilist32=x86,armeabi-v7a,armeabi
+    ro.dalvik.vm.isa.arm=x86
+    ro.dalvik.vm.isa.arm64=x86_64
+    ro.enable.native.bridge.exec=1
+    ro.enable.native.bridge.exec64=1
+    ro.vendor.enable.native.bridge.exec=1
+    ro.vendor.enable.native.bridge.exec64=1
+    ro.dalvik.vm.native.bridge=$NB
+  )
+fi
 CONTAINER=redroid
 FRIDA_VER=16.5.6
 DATA=${PWD}/rddata
@@ -26,16 +52,7 @@ rm -rf "$DATA"; mkdir -p "$DATA"   # fresh boot — stale /data kept the failed 
 docker run -d --name "$CONTAINER" --privileged \
   -v "$DATA":/data -p 5555:5555 -p 27042:27042 -p 27043:27043 \
   "$NDK_IMG" \
-  ro.product.cpu.abilist=x86_64,arm64-v8a,x86,armeabi-v7a,armeabi \
-  ro.product.cpu.abilist64=x86_64,arm64-v8a \
-  ro.product.cpu.abilist32=x86,armeabi-v7a,armeabi \
-  ro.dalvik.vm.isa.arm=x86 \
-  ro.dalvik.vm.isa.arm64=x86_64 \
-  ro.enable.native.bridge.exec=1 \
-  ro.enable.native.bridge.exec64=1 \
-  ro.vendor.enable.native.bridge.exec=1 \
-  ro.vendor.enable.native.bridge.exec64=1 \
-  ro.dalvik.vm.native.bridge=$NB \
+  "${ABI_ARGS[@]}" \
   androidboot.redroid_width=720 \
   androidboot.redroid_height=1280 \
   androidboot.redroid_dpi=320 \
@@ -100,7 +117,7 @@ for i in $(seq 1 10); do
 done
 
 echo "== [7/7] frida =="
-for ARCH in x86_64 x86; do
+for ARCH in $FRIDA_ARCHS; do
   if [ ! -f /tmp/frida-server-$ARCH ]; then
     curl -fL --retry 3 --connect-timeout 20 --max-time 240 -o /tmp/fs-$ARCH.xz \
       "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-${ARCH}.xz"
@@ -111,12 +128,13 @@ done
 timeout 240 python3 -m pip install -q "frida==${FRIDA_VER}" frida-tools 2>/dev/null || \
   python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" frida-tools || true
 dc "chmod 755 /data/local/tmp/frida-server-*"
-# x86 server on 27042 (32-bit app injection), x86_64 on 27043 (system/webview procs)
-dc "pkill -x frida-server-x86; pkill -x frida-server-x86_64"
-dc "setsid nohup /data/local/tmp/frida-server-x86 -l 0.0.0.0:27042 >/data/local/tmp/fs86.log 2>&1 < /dev/null &"
-dc "setsid nohup /data/local/tmp/frida-server-x86_64 -l 0.0.0.0:27043 >/data/local/tmp/fs64.log 2>&1 < /dev/null &"
+# first arch on 27042 (32-bit app injection), second on 27043 (64-bit procs)
+A1=$(echo $FRIDA_ARCHS | cut -d' ' -f1); A2=$(echo $FRIDA_ARCHS | cut -d' ' -f2)
+dc "pkill -x frida-server-$A1; pkill -x frida-server-$A2"
+dc "setsid nohup /data/local/tmp/frida-server-$A1 -l 0.0.0.0:27042 >/data/local/tmp/fs32.log 2>&1 < /dev/null &"
+dc "setsid nohup /data/local/tmp/frida-server-$A2 -l 0.0.0.0:27043 >/data/local/tmp/fs64.log 2>&1 < /dev/null &"
 sleep 3
 dc "ps -A | grep frida"
-dc "cat /data/local/tmp/fs86.log /data/local/tmp/fs64.log"
+dc "cat /data/local/tmp/fs32.log /data/local/tmp/fs64.log"
 
 echo "== done =="

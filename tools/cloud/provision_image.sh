@@ -32,6 +32,13 @@ ls /dev/binder* /dev/binderfs/ 2>/dev/null || echo "!! binder device missing"
 echo "== [3/7] redroid image =="
 timeout 600 docker pull "$REDROID_IMG" || timeout 600 $SUDO docker pull "$REDROID_IMG"
 
+if [ "${TRANSLATOR:-libndk}" = "none" ]; then
+  # arm64 host: guest arm64/aarch32 runs natively — no translation overlay.
+  echo "== TRANSLATOR=none — skipping translation overlays =="
+  echo "== image phase done =="
+  exit 0
+fi
+
 echo "== [4/7] ARM translation overlays =="
 # Two translator images, selectable via TRANSLATOR in provision_device:
 #  libndk — the ONLY translator that ever ran metasec correctly (real
