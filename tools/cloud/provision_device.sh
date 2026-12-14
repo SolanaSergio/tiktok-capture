@@ -37,9 +37,9 @@ else
   )
 fi
 CONTAINER=redroid
-# arm32 Java bridge on redroid-arm needs frida 17.x (16.5.6 →
-# AttachCurrentThread -1); x86/libndk stays on the proven 16.5.6.
-FRIDA_VER=${FRIDA_VER:-$([ "$TRANSLATOR" = none ] && echo 17.31.1 || echo 16.5.6)}
+# 17.x frida-server crashes on redroid (helper start_vm assert); 16.5.6
+# attaches fine everywhere — keep it, solve Java timing in the agent.
+FRIDA_VER=${FRIDA_VER:-16.5.6}
 DATA=${PWD}/rddata
 PKG=com.ss.android.ugc.tiktok.pro
 

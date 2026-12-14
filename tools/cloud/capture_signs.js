@@ -82,13 +82,14 @@ function frameOf(a) {
 var JV_TRIES = 0;
 function whenJava(fn) {
   // arm64-native path: frida attaches before ART initialises in the
-  // spawned process — Java.perform throws 'Java API not available'.
-  // Retry until the bridge is up (~20s budget), then install once.
+  // spawned process — Java.perform throws 'Java API not available' /
+  // 'AttachCurrentThread -1'. The proc only lives ~10-20s, so retry
+  // aggressively for its whole lifetime, alternating performNow.
   JV_TRIES++;
   try {
-    Java.perform(fn);
+    (JV_TRIES % 3 === 0 ? Java.performNow : Java.perform)(fn);
   } catch (e) {
-    if (JV_TRIES < 40) setTimeout(function () { whenJava(fn); }, 500);
+    if (JV_TRIES < 400) setTimeout(function () { whenJava(fn); }, 250);
     else send({ ev: 'error', desc: 'java never ready: ' + e });
   }
 }
