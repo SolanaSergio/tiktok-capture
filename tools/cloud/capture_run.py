@@ -229,6 +229,7 @@ def main():
         ka_seen = [0]
         memdump_done = [False]
         nat_sign = [None]  # first natural 0x3000001 call: (url, hdr_list, ret)
+        dec_handles = set()  # live 0x1000001 handles seen this cycle
         def on_msg(m, d):
             if m['type'] == 'send':
                 p = m['payload']
@@ -238,8 +239,12 @@ def main():
                         and (p.get('msg') == 'done'
                              or str(p.get('msg', '')).startswith('failed'))):
                     memdump_done[0] = True
-                if isinstance(p, dict) and p.get('ev') == 'ka':
+                if isinstance(p, dict) and p.get('ev') in ('ka', 'msb'):
                     ka_seen[0] += 1
+                    a0 = p.get('args') or []
+                    if a0[:1] == [16777217] and len(a0) > 3 \
+                            and isinstance(a0[3], str):
+                        dec_handles.add(a0[3])
                     # stash a natural sign call for oracle replay
                     a = p.get('args') or []
                     if (nat_sign[0] is None and a[:1] == [50331649]
@@ -444,6 +449,49 @@ def main():
             print(line[:1000], flush=True)
             f.write(line + '\n')
             time.sleep(0.15)
+
+        # msp_probe: feed the captured .msdata ciphertexts through EVERY
+        # live 0x1000001 decode handle — if the .msp files ride the same
+        # cipher path, the right handle yields the SDI plaintext directly.
+        # .msp_sdi_v2 (41B) + .msp_589c (218B) + .msf3 token (8B), run15.
+        MSP_BLOBS = [
+            ('sdi_v2', 'T7J6ZCJgW8oPbOgiFfTSpEL55dmNvumQZNNdIm54p4LOjbKP'
+                       'T9OBvos='),
+            ('msp589c', 'PWLYL4Wf8ElPraVpt+v/YHEgHquXbK9i/HFvNhlQPzBxOSl'
+                        'hgm44Phj454X8cpzPfeqpYNYouTOiUjw1RDdlx9ThQaOS7LSi'
+                        'lfGVwi4hMK5cCpsI8KHhR2iygx0Fi/gGdTsISHEeMbawBLfM2'
+                        'd0K9GREy8dFNrbPs/hIEwQCh7wTdMVCOGkh5PAKQJDt/dUr'
+                        'n+IFYjVnfiyZeWO1TRZ/L3GGODOlm+ScuBAlYaK50j/it'
+                        '3V++sKOheVqAbLLLz8fiAHrlacRTpT8Gt8o02YhMTH6GV'
+                        'c5BTxYp8A='),
+            ('msf3', 'lXEkr3+ZuDs='),
+        ]
+        handles = sorted(dec_handles)[:24]
+        if handles:
+            for tag, b64c in MSP_BLOBS:
+                for h in handles:
+                    if getattr(sess, 'is_detached', False):
+                        break
+                    box = {}
+                    def _mcall(hh=h, bb=b64c):
+                        try:
+                            box['res'] = script.exports.callk(0x1000001, hh, bb)
+                        except Exception as e:
+                            box['exc'] = e
+                    t = threading.Thread(target=_mcall, daemon=True)
+                    t.start()
+                    t.join(10)
+                    res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                          else str(box.get('exc'))[:120]})
+                    line = json.dumps({'ev': 'msp_probe', 'blob': tag,
+                                       'h': h, 'res': res})
+                    print(line[:600], flush=True)
+                    f.write(line + '\n')
+                    time.sleep(0.1)
+                    # a crashy handle kills the script — stop feeding blobs
+                    if isinstance(res, dict) and 'destroyed' in str(
+                            res.get('error', '')):
+                        break
 
         # re-run family hooks — facade classes load lazily; by probe time
         # more are loaded than at attach. THREADED: a synchronous RPC into
