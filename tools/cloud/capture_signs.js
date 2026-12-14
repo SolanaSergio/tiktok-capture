@@ -524,6 +524,33 @@ function doHook() {
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
       hookFamily();
+      // crypto tap: hook every fn the crypto descriptor points at +
+      // the XTEA core — whichever path .msp decrypt rides, we catch
+      // (key, input, mode, rounds) live.
+      function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
+      var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
+                   0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
+      CT_VA.forEach(function (va) {
+        try {
+          Interceptor.attach(base.add(va), {
+            onEnter: function (x) {
+              var k = null, inp = null;
+              try { k = hdr(ptr(x[0].toString())); } catch (e) {}
+              try { inp = hdr(ptr(x[2].toString())); } catch (e) {}
+              var st = [];
+              try {
+                var sp = this.context.sp;
+                for (var i = 0; i < 4; i++) st.push(r32(sp.add(4 * i)));
+              } catch (e) {}
+              send({ ev: 'cryptap', va: va,
+                     r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                         x[3].toString()],
+                     key: k, inp: inp, st: st.map(String) });
+            }
+          });
+        } catch (e) {}
+      });
+      send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
