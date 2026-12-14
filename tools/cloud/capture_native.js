@@ -368,6 +368,82 @@ function installMetaTaps(base) {
     send({ ev: 'svctap', msg: 'installed' });
   } catch (e) { send({ ev: 'svctap', msg: 'failed: ' + e }); }
 
+  // JNI-entry tap: EVERY k.a() op passes through base+0xcc748c1 with
+  // (env, cls, jint op, jint 0, jlong handle, jstring, jobject). Java
+  // bridge is dead on this stack, so this IS the ka/msb log — op in r2,
+  // 64-bit handle + jstring + jobject on the stack. env fns decode the
+  // jstring + String[] return via the shared JNIEnv vtable.
+  var jniTab = null, jniF = {};
+  function jcall(idx, ret, args) {
+    var key = 'i' + idx;
+    if (jniF[key] === undefined) {
+      try {
+        jniF[key] = new NativeFunction(jniTab.add(idx * 4).readPointer(),
+                                       ret, args);
+      } catch (e) { jniF[key] = null; }
+    }
+    return jniF[key];
+  }
+  function jstrRead(env, js) {
+    try {
+      var g = jcall(169, 'pointer', ['pointer', 'pointer', 'pointer']);
+      if (g === null) return null;
+      var c = g(env, js, NULL);
+      if (c.isNull()) return null;
+      var s = c.readCString();
+      var rel = jcall(170, 'void', ['pointer', 'pointer', 'pointer']);
+      if (rel !== null) rel(env, js, c);
+      return s;
+    } catch (e) { return null; }
+  }
+  try {
+    Interceptor.attach(base.add(0xcc748c1), {
+      onEnter: function (x) {
+        var sp = this.context.sp;
+        var lo = nr32(sp), hi = nr32(sp.add(4));
+        var handle = hi * 0x100000000 + lo;
+        var jstr = ptr(np32(nr32(sp.add(8))));
+        var jobj = ptr(np32(nr32(sp.add(12))));
+        var env = x[0];
+        if (jniTab === null) {
+          try { jniTab = env.readPointer(); } catch (e) {}
+        }
+        this.env = env; this.jstr = jstr;
+        var s = jstr.isNull() ? null : jstrRead(env, jstr);
+        send({ ev: 'ka', op: this.context.r2.toInt32(),
+               i1: this.context.r3.toInt32(),
+               handle: String(handle), hhex: '0x' + handle.toString(16),
+               str: s, jobj: jobj.toString(),
+               at: offOf(this.context.lr) });
+      },
+      onLeave: function (r) {
+        // decode String[] / Long returns via env fns (vtable idx 171/173/169)
+        var env = this.env;
+        var out = { ev: 'ka-ret', ret: r.toString() };
+        try {
+          if (!r.isNull() && jniTab !== null) {
+            var gl = jcall(171, 'int', ['pointer', 'pointer']);
+            var ge = jcall(173, 'pointer', ['pointer', 'pointer', 'int']);
+            if (gl !== null && ge !== null && env !== null) {
+              var envp = ptr(env.toString());
+              var n = gl(envp, r);
+              if (n >= 0 && n < 64) {
+                var arr = [];
+                for (var i = 0; i < n; i++) {
+                  var el = ge(envp, r, i);
+                  arr.push(jstrRead(envp, el));
+                }
+                out.arr = arr;
+              }
+            }
+          }
+        } catch (e) {}
+        send(out);
+      }
+    });
+    send({ ev: 'ka', msg: 'jni-entry tap installed' });
+  } catch (e) { send({ ev: 'ka', msg: 'jni-entry tap failed: ' + e }); }
+
   // registry head + nodes (raw, decoded offline)
   try {
     var mbase = base.add(0x13f42c);
