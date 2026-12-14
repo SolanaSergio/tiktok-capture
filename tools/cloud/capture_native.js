@@ -580,10 +580,16 @@ function installMetaTaps(base) {
               stalked = true;
               var tgts = {};
               var baseU = base.toUInt32();
+              var rawSent = false;
               Stalker.follow(tid, {
-                events: { call: true },
+                events: { call: true, block: true },
                 onReceive: function (data) {
                   try {
+                    if (!rawSent) {
+                      rawSent = true;
+                      send({ ev: 'st-raw', n: data.byteLength,
+                             head: nhex(data.slice(0, 64)) });
+                    }
                     var u = new Uint32Array(data);
                     // EvexCallEvent: [type, location, target, depth]
                     for (var o = 0; o + 3 < u.length; o += 4) {
