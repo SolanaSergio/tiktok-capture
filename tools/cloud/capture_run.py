@@ -199,11 +199,11 @@ def main():
                           f'{str(e)[:80]}', flush=True)
                     spawn_dead[0] = True
         if sess is None:
-            # freeze-on-fork: launch normally, SIGSTOP the fresh zygote child
-            # the instant it appears (beats handleBindApplication), attach,
-            # then SIGCONT. The old -w debug gate parked the proc in
-            # Debug.waitForDebugger, which am clear-debug-app cannot undo —
-            # only a JDWP connection releases it.
+            # catch-on-fork: launch normally, attach the instant the fresh
+            # zygote child appears (app_process32 = our app; the old -w
+            # debug gate parked the proc in Debug.waitForDebugger which
+            # clear-debug-app can't undo, and SIGSTOP blocks frida's
+            # injector — attach needs the proc running).
             dc(f'am force-stop {PKG}')
             dc(f'am clear-debug-app')
             before = proc_pids()
@@ -217,16 +217,18 @@ def main():
                         dc(f'am start -n {comp}')
                     time.sleep(0.5)
                     continue
-                # prefer 32-bit children (app primaryCpuAbi=armeabi-v7a)
+                # 32-bit children only (app primaryCpuAbi=armeabi-v7a);
+                # arm server (27042) first for 32-bit procs
                 cands.sort(key=lambda c: 'app_process32' not in c[1])
                 pid, exe = cands[0]
                 if 'app_process64' in exe:
                     before.add(pid)  # foreign 64-bit proc — not our app
                     continue
-                dc(f'kill -STOP {pid}')
-                print(f'[+] pid {pid} STOPPED at fork exe={exe} — attaching',
+                order = sorted(devs,
+                               key=lambda d: '27042' not in str(d))
+                print(f'[+] pid {pid} new app proc exe={exe} — attaching',
                       flush=True)
-                for dev in devs:
+                for dev in order:
                     ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                     if ok:
                         sess = r
@@ -235,7 +237,6 @@ def main():
                     print(f'   attach: {str(r)[:80]}', flush=True)
                 if sess:
                     break
-                dc(f'kill -CONT {pid}')  # let it die naturally, don't wedge it
                 before.add(pid)  # dead already — exclude and keep looking
                 time.sleep(1)
         if sess is None:
@@ -308,9 +309,8 @@ def main():
             if comp:
                 dc(f'am start -n {comp}')
         else:
-            # release the freeze-on-fork proc — hooks are already live
-            dc(f'kill -CONT {pid}')
-            print('[+] released frozen app', flush=True)
+            dc(f'am clear-debug-app')  # belt&braces — no-op without -w gate
+            print('[+] proc already running — hooks live', flush=True)
         # liveness: k.a flows ~1s in when healthy; give 45s for cold
         # translation, debuggerd at 25s for diagnosis, then next cycle
         t_l = time.time()
