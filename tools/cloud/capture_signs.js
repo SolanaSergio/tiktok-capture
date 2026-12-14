@@ -604,6 +604,60 @@ function doHook() {
         } catch (e) {}
       });
       send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
+      // xg tap: the x-gorgon pins — 0x5a250 xg12 entry (in[0..5] +
+      // ctx scalars), 0x5ba6c (ctx +0x10/+0x14 read site),
+      // 0xae774/0xae82c ticket builder + its output string.
+      function pmem(p, n) {
+        try { return hex(ptr(p.toString()).readByteArray(n)); } catch (e) { return null; }
+      }
+      try {
+        Interceptor.attach(base.add(0x5a250), {
+          onEnter: function (x) {
+            send({ ev: 'xgtap', site: 'xg12-entry',
+                   in: [x[0].toString(), x[1].toString(), x[2].toString(),
+                        x[3].toString()],
+                   in1_10: pmem(ptr(x[1].toString()).add(0x10), 4),
+                   in1_14: pmem(ptr(x[1].toString()).add(0x14), 4),
+                   st: [r32(this.context.sp), r32(this.context.sp.add(4)),
+                        r32(this.context.sp.add(8)), r32(this.context.sp.add(12)),
+                        r32(this.context.sp.add(16)), r32(this.context.sp.add(20))].map(String),
+                   in0m: pmem(x[0], 32), in1m: pmem(x[1], 64),
+                   in2m: pmem(x[2], 32) });
+          }
+        });
+        send({ ev: 'xgtap', msg: 'xg12 installed' });
+      } catch (e) { send({ ev: 'xgtap', msg: 'xg12 failed: ' + e }); }
+      try {
+        Interceptor.attach(base.add(0x5ba6c), {
+          onEnter: function (x) {
+            send({ ev: 'xgtap', site: 'ctx-scalars',
+                   r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                       x[3].toString()],
+                   r0_10: pmem(ptr(x[0].toString()).add(0x10), 4),
+                   r0_14: pmem(ptr(x[0].toString()).add(0x14), 4),
+                   r0m: pmem(x[0], 48) });
+          }
+        });
+        send({ ev: 'xgtap', msg: 'ctx-scalars installed' });
+      } catch (e) { send({ ev: 'xgtap', msg: 'ctx failed: ' + e }); }
+      [0xae774, 0xae82c].forEach(function (va) {
+        try {
+          Interceptor.attach(base.add(va), {
+            onEnter: function (x) {
+              send({ ev: 'xgtap', site: 'ticket-' + va.toString(16),
+                     r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                         x[3].toString()],
+                     a0: pmem(x[0], 64), a1: pmem(x[1], 64),
+                     a2: pmem(x[2], 64) });
+            },
+            onLeave: function (r) {
+              send({ ev: 'xgtap', site: 'ticket-ret-' + va.toString(16),
+                     ret: r.toString(), retm: pmem(r, 96) });
+            }
+          });
+        } catch (e) {}
+      });
+      send({ ev: 'xgtap', msg: 'ticket installed' });
       // PLT taps: hook the .so's own import stubs so caller lr gives the
       // exact libmetasec offset (guest bt is unusable under translation).
       // PLT stub layout: 0x13aac + reloc_index*0xc (verified by disasm).
