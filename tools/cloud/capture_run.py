@@ -98,6 +98,21 @@ def new_app_pid(before):
                 return int(d)
     return None
 
+def new_zygote_children(before):
+    """Freshly-forked app procs (exe=app_process*, cmdline not yet pkg-named).
+    Returns [(pid, exe)]. Catches the proc at fork time — long before
+    handleBindApplication — so a SIGSTOP freezes it pre-init."""
+    out = dc('for p in /proc/[0-9]*/exe; do e=$(readlink "$p" 2>/dev/null); '
+             'case "$e" in *app_process*) echo "${p%%/exe} $e";; esac; done')
+    cands = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            d = ''.join(ch for ch in parts[0] if ch.isdigit())
+            if d and int(d) not in before:
+                cands.append((int(d), parts[1]))
+    return cands
+
 def resolve_launcher(pkg):
     out = dc(f'cmd package resolve-activity --brief -a android.intent.action.MAIN '
              f'-c android.intent.category.LAUNCHER {pkg}')
@@ -155,10 +170,12 @@ def main():
     f = open(OUT, 'a', buffering=1)
     t_all = time.time()
 
+    spawn_dead = [False]  # frida-arm spawn dies vs 64-bit zygote — retry is waste
+
     def run_cycle(cycle):
         sess = None
         spawned_dev = None
-        if not headless:
+        if not headless and not spawn_dead[0]:
             dc(f'am force-stop {PKG}')
             for dev in devs:
                 try:
@@ -180,37 +197,45 @@ def main():
                 except Exception as e:
                     print(f'   spawn failed: {type(e).__name__}: '
                           f'{str(e)[:80]}', flush=True)
+                    spawn_dead[0] = True
         if sess is None:
-            # debugger-gate the launch: -w suspends the app in attach_vm
-            # until a debugger arrives, giving an unlimited attach window
-            # (userdebug); clear-debug-app resumes it afterwards. The
-            # suspended proc's cmdline isn't the pkg name yet — find it as
-            # the NEW pid after am start.
+            # freeze-on-fork: launch normally, SIGSTOP the fresh zygote child
+            # the instant it appears (beats handleBindApplication), attach,
+            # then SIGCONT. The old -w debug gate parked the proc in
+            # Debug.waitForDebugger, which am clear-debug-app cannot undo —
+            # only a JDWP connection releases it.
             dc(f'am force-stop {PKG}')
-            dc(f'am set-debug-app -w {PKG}')
+            dc(f'am clear-debug-app')
             before = proc_pids()
             if comp:
                 dc(f'am start -n {comp}')
-            for attempt in range(40):
-                pid = new_app_pid(before)
-                if pid is None:
-                    if attempt and attempt % 10 == 0 and comp:
+            pid = None
+            for attempt in range(240):
+                cands = new_zygote_children(before)
+                if not cands:
+                    if attempt and attempt % 60 == 0 and comp:
                         dc(f'am start -n {comp}')
-                    time.sleep(2)
+                    time.sleep(0.5)
                     continue
-                print(f'[+] pid {pid} (new proc) — attach attempt {attempt}',
+                # prefer 32-bit children (app primaryCpuAbi=armeabi-v7a)
+                cands.sort(key=lambda c: 'app_process32' not in c[1])
+                pid, exe = cands[0]
+                if 'app_process64' in exe:
+                    before.add(pid)  # foreign 64-bit proc — not our app
+                    continue
+                dc(f'kill -STOP {pid}')
+                print(f'[+] pid {pid} STOPPED at fork exe={exe} — attaching',
                       flush=True)
                 for dev in devs:
                     ok, r = run_with_timeout(lambda: dev.attach(pid), 25)
                     if ok:
                         sess = r
-                        print(f'   attached pid {pid} via {dev} '
-                              f'exe={dc(f"readlink /proc/{pid}/exe")}',
-                              flush=True)
+                        print(f'   attached pid {pid} via {dev}', flush=True)
                         break
                     print(f'   attach: {str(r)[:80]}', flush=True)
                 if sess:
                     break
+                dc(f'kill -CONT {pid}')  # let it die naturally, don't wedge it
                 before.add(pid)  # dead already — exclude and keep looking
                 time.sleep(1)
         if sess is None:
@@ -283,9 +308,9 @@ def main():
             if comp:
                 dc(f'am start -n {comp}')
         else:
-            # release the debugger-gated app — hooks are already live
-            dc('am clear-debug-app')
-            print('[+] released debug-gated app', flush=True)
+            # release the freeze-on-fork proc — hooks are already live
+            dc(f'kill -CONT {pid}')
+            print('[+] released frozen app', flush=True)
         # liveness: k.a flows ~1s in when healthy; give 45s for cold
         # translation, debuggerd at 25s for diagnosis, then next cycle
         t_l = time.time()
