@@ -11,6 +11,15 @@ function desc(o) {
     return o;
   try {
     var cls = o.getClass().getName();
+    // byte[] -> b64 so seed responses / sign outputs survive the trip
+    if (cls === '[B') {
+      var cap = Math.min(o.length, 8192);
+      var js = [];
+      for (var i = 0; i < cap; i++) js.push(o[i]);
+      var BA = Java.use('java.util.Base64');
+      return { cls: cls, b64: BA.getEncoder().encodeToString(Java.array('byte', js)),
+               len: o.length };
+    }
     // arrays (incl. byte[] / String[]) via reflection
     if (cls.charAt(0) === '[') {
       var RA = Java.use('java.lang.reflect.Array');
@@ -18,6 +27,18 @@ function desc(o) {
       var arr = [];
       for (var i = 0; i < len && i < 96; i++) {
         var el = RA.get(o, i);
+        if (el !== null) {
+          try {
+            if (el.getClass().getName() === '[B') {
+              var cap2 = Math.min(el.length, 8192);
+              var js2 = [];
+              for (var j = 0; j < cap2; j++) js2.push(el[j]);
+              var BA2 = Java.use('java.util.Base64');
+              el = 'b64:' + BA2.getEncoder().encodeToString(Java.array('byte', js2)) +
+                   (el.length > cap2 ? '...(' + el.length + 'B)' : '');
+            }
+          } catch (e2) {}
+        }
         arr.push(el === null ? null : String(el));
       }
       return { cls: cls, arr: arr, len: len };
