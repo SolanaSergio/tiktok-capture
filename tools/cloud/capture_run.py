@@ -649,6 +649,21 @@ def main():
         fl.write(line + '\n')
     fl.close()
 
+    # shared_prefs pull — sec_device_id / install ids often live here
+    # as plaintext alongside the .msp mirrors
+    spd = f'/data/user/0/{PKG}/shared_prefs'
+    print('[+] shared_prefs pull:', flush=True)
+    listing = dc(f'find {spd} -type f -name "*.xml" 2>/dev/null', cap=20)
+    fl = open(OUT, 'a')
+    for path in listing.splitlines():
+        path = path.strip()
+        if not path:
+            continue
+        b64 = dc(f'base64 -w0 {path} 2>/dev/null', cap=30)
+        line = json.dumps({'ev': 'pref', 'path': path, 'b64': b64})
+        fl.write(line + '\n')
+    fl.close()
+
     # post-mortem: why did the script die (if it did)?
     alive = wait_pid(PKG, timeout=5)
     print(f'[+] post: app alive={bool(alive)}', flush=True)
