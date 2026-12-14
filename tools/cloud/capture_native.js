@@ -594,20 +594,14 @@ function installMetaTaps(base) {
         if (jniTab === null) {
           try { jniTab = env.readPointer(); } catch (e) {}
         }
-        this.env = env; this.jstr = jstr;
+        this.env = env; this.jstr = jstr; this.cls = x[1];
+        this.opNat = this.context.r2.toInt32();
         var s = jstr.isNull() ? null : jstrRead(env, jstr);
         send({ ev: 'ka', op: this.context.r2.toInt32(),
                i1: this.context.r3.toInt32(),
                handle: String(handle), hhex: '0x' + handle.toString(16),
                str: s, jobj: jobj.toString(),
                at: offOf(this.context.lr) });
-        // piggyback: first natural call = the only thread-safe window to
-        // drive the controlled matrix (Java bridge dead on this backend)
-        if (!ORACLE.ran && !ORACLE.busy) {
-          try { runOracle(x[0], x[1]); } catch (e) {
-            send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
-          }
-        }
       },
       onLeave: function (r) {
         // decode String[] / Long returns via env fns (vtable idx 171/173/169)
@@ -632,6 +626,15 @@ function installMetaTaps(base) {
           }
         } catch (e) {}
         send(out);
+        // piggyback on the natural call's RETURN: the dispatch lock is
+        // free and thread state settled — calling the sign op from INSIDE
+        // the in-flight call (onEnter) aborts mid-pipeline.
+        if (!ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
+            this.opNat === 0x1000001 && this.env !== null && this.cls) {
+          try { runOracle(this.env, this.cls); } catch (e) {
+            send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
+          }
+        }
       }
     });
     send({ ev: 'ka', msg: 'jni-entry tap installed' });
