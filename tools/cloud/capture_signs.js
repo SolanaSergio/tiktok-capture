@@ -594,6 +594,12 @@ function doHook() {
         var wantList = [];
         function want(v) { if (v > 0x08000000) wantList.push(v); }
         want(hvn);
+        // regmap head struct's own fields — the opcode->handler tree and
+        // module descriptors live behind these heap pointers
+        for (var mo = 0; mo < 0x40; mo += 4) {
+          var mv = r32(mbase.add(mo));
+          if (mv > 0x08000000) want(mv);
+        }
         ptrs.forEach(function (p) { want(p.va); });
         // second level: pointers inside the closure objects we just dumped
         closed.forEach(function (o) {

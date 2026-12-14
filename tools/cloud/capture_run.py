@@ -413,15 +413,6 @@ def main():
             f.write(line + '\n')
             time.sleep(0.3)
 
-        # re-run family hooks — facade classes load lazily, so by probe
-        # time many more are present than at dumpGuest attach time.
-        # (crash-isolated inside the script; safe to invoke repeatedly)
-        try:
-            script.exports.hookfamily()
-        except Exception:
-            pass
-        time.sleep(0.5)
-
         # getter-sweep FIRST: dec_probe's callk(0x1000001, bad-handle)
         # crashes the app — anything after a destroyed script is lost.
         # opcodes that may return the sdi/token material — feed each with
@@ -453,6 +444,23 @@ def main():
             print(line[:1000], flush=True)
             f.write(line + '\n')
             time.sleep(0.15)
+
+        # re-run family hooks — facade classes load lazily; by probe time
+        # more are loaded than at attach. THREADED: a synchronous RPC into
+        # a wedged app hangs run_cycle forever (run14 lost get_probe to it).
+        if not getattr(sess, 'is_detached', False):
+            box = {}
+            def _hcall():
+                try:
+                    box['res'] = script.exports.hookfamily()
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_hcall, daemon=True)
+            t.start()
+            t.join(12)
+            print('[+] hookfamily ' +
+                  ('done' if not t.is_alive() else 'timed out'), flush=True)
+            time.sleep(0.4)
 
         # decode-sweep: re-query sealed strings seen this run through the
         # oracle — confirms 0x1000001 is a pure (handle,cipher)->str decoder
