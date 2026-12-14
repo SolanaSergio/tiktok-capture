@@ -258,6 +258,18 @@ function doHook() {
       if (arguments[0] === 67108866 && ret !== null) {
         try { mintedHandle = String(ret); } catch (e) {}
       }
+      // caller identification for the SDI-relevant opcodes — a Java stack
+      // shows which app class pushes ids / registers callbacks
+      var op0 = arguments[0];
+      if (op0 === 0x5000001 || op0 === 0x2000002 || op0 === 0x2000003 ||
+          op0 === 0x2000004 || op0 === 0x2000009) {
+        try {
+          var st = Java.use('android.util.Log')
+            .getStackTraceString(Java.use('java.lang.Throwable').$new());
+          send({ ev: 'caller', op: op0,
+                 stack: st.split('\n').slice(3, 9).join(' | ') });
+        } catch (e) {}
+      }
       send({
         ev: 'ka', ts: t0,
         sig: ov.argumentTypes.map(function (t) { return t.className; }).join(','),
@@ -630,10 +642,11 @@ function doHook() {
   // declared method so metasec->Java traffic (incl. SDI fields) logs.
   try {
     var seen = {};
-    var BRIDGE_RE = /mobsec|matrix|MSJavaCpp/i;   // ms.bd.* already hooked above
+    var BRIDGE_RE = /^(com\.bytedance|ms\.)/i;
+    var BRIDGE2_RE = /mobsec|matrix|MSJavaCpp|bytedance/i;
     Java.enumerateLoadedClasses({
       onMatch: function (cn) {
-        if (!BRIDGE_RE.test(cn) || seen[cn]) return;
+        if (!(BRIDGE_RE.test(cn) && BRIDGE2_RE.test(cn)) || seen[cn]) return;
         seen[cn] = 1;
         try {
           var cls = Java.use(cn);
