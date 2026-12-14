@@ -624,6 +624,48 @@ function doHook() {
       } catch (e) { /* keep polling */ }
     });
   }, 250);
+
+  // bridge classes: the native side calls back into Java through these
+  // (com.bytedance.mobsec.matrix.MSJavaCppBridge + kin) — hook every
+  // declared method so metasec->Java traffic (incl. SDI fields) logs.
+  try {
+    var seen = {};
+    var BRIDGE_RE = /mobsec|matrix|MSJavaCpp/i;   // ms.bd.* already hooked above
+    Java.enumerateLoadedClasses({
+      onMatch: function (cn) {
+        if (!BRIDGE_RE.test(cn) || seen[cn]) return;
+        seen[cn] = 1;
+        try {
+          var cls = Java.use(cn);
+          cls.class.getDeclaredMethods().forEach(function (mm) {
+            var mname = mm.getName();
+            try {
+              cls[mname].overloads.forEach(function (ov2) {
+                ov2.implementation = function () {
+                  var aa = [];
+                  for (var i = 0; i < arguments.length; i++) {
+                    var a = arguments[i];
+                    aa.push((a !== null && typeof a === 'object') ? desc(a) : a);
+                  }
+                  var rr = ov2.apply(this, arguments);
+                  send({ ev: 'cb', cls: cn, m: mname, args: aa,
+                         ret: (rr !== null && typeof rr === 'object') ? desc(rr) : rr });
+                  return rr;
+                };
+              });
+            } catch (e) {}
+          });
+          send({ ev: 'hook', msg: 'bridge hooked ' + cn });
+        } catch (e) {}
+      },
+      onComplete: function () {
+        send({ ev: 'hook', msg: 'bridge enum done' });
+      }
+    });
+  } catch (e) {
+    send({ ev: 'hook', msg: 'bridge hook failed: ' + e });
+  }
+
   send({ ev: 'hook', msg: 'oracle ready' });
   });
 }
