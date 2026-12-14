@@ -578,6 +578,81 @@ function doHook() {
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
       hookFamily();
+      // crypto tap: hook every fn the crypto descriptor points at +
+      // the XTEA core — whichever path .msp decrypt rides, we catch
+      // (key, input, mode, rounds) live.
+      function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
+      var CT_VA = [0xd6a9c, 0xd6ba8, 0xd69b0, 0xdcbe6, 0x46938, 0x468b8,
+                   0x5dd00, 0xc49e8, 0xdcdfa, 0xdcbda];
+      CT_VA.forEach(function (va) {
+        try {
+          Interceptor.attach(base.add(va), {
+            onEnter: function (x) {
+              var k = null, inp = null;
+              try { k = hdr(ptr(x[0].toString())); } catch (e) {}
+              try { inp = hdr(ptr(x[2].toString())); } catch (e) {}
+              var st = [];
+              try {
+                var sp = this.context.sp;
+                for (var i = 0; i < 4; i++) st.push(r32(sp.add(4 * i)));
+              } catch (e) {}
+              send({ ev: 'cryptap', va: va,
+                     r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                         x[3].toString()],
+                     key: k, inp: inp, st: st.map(String) });
+            }
+          });
+        } catch (e) {}
+      });
+      send({ ev: 'cryptap', msg: 'tap installed on ' + CT_VA.length });
+      // PLT taps: hook the .so's own import stubs so caller lr gives the
+      // exact libmetasec offset (guest bt is unusable under translation).
+      // PLT stub layout: 0x13aac + reloc_index*0xc (verified by disasm).
+      var PLT = { fopen: 0x13f50, fread: 0x13f74, stat: 0x13ee4,
+                  access: 0x1422c, opendir: 0x13d04, readdir: 0x13d10,
+                  lstat: 0x13e84, fstatat: 0x13dd0, fstat: 0x13f2c,
+                  close: 0x13f38, read: 0x141cc, munmap: 0x13e3c,
+                  mkdir: 0x14244, unlink: 0x14238, rename: 0x14250 };
+      var guestFp = {};
+      function offOf(lr) {
+        try { return '+0x' + lr.sub(base).toString(16); } catch (e) { return String(lr); }
+      }
+      Object.keys(PLT).forEach(function (nm) {
+        try {
+          Interceptor.attach(base.add(PLT[nm]), {
+            onEnter: function (x) {
+              var a0 = x[0];
+              var path = null;
+              if (nm === 'fopen' || nm === 'stat' || nm === 'lstat' ||
+                  nm === 'access' || nm === 'opendir' || nm === 'mkdir' ||
+                  nm === 'unlink' || nm === 'fstatat') {
+                try { path = a0.readCString(); } catch (e) {}
+                this.path = path;
+              } else if (nm === 'fread' || nm === 'close' || nm === 'read') {
+                path = guestFp[a0.toString()];
+                this.fp = a0.toString();
+              }
+              var ev = { ev: 'plttap', fn: nm, at: offOf(this.context.lr) };
+              if (path) ev.path = path;
+              if (nm === 'fread') { ev.n = x[1].toInt32() * x[2].toInt32(); this.buf = x[0]; }
+              send(ev);
+            },
+            onLeave: function (r) {
+              if (this.path !== undefined && this.path !== null &&
+                  /msdata|mssdk|\.ms[pf]/.test(this.path)) {
+                guestFp[r.toString()] = this.path;
+              }
+              if (this.buf !== undefined) {
+                var h = null;
+                try { h = hex(this.buf.readByteArray(48)); } catch (e) {}
+                send({ ev: 'plttap', fn: 'fread-data', path: guestFp[this.fp], head: h });
+              }
+              if (nm === 'close' && this.fp !== undefined) delete guestFp[this.fp];
+            }
+          });
+        } catch (e) {}
+      });
+      send({ ev: 'plttap', msg: 'installed ' + Object.keys(PLT).length });
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
