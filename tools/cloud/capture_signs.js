@@ -119,14 +119,18 @@ Java.perform(function () {
       Interceptor.attach(a, {
         onEnter: function (x) {
           var s = rdPath(x[pathArg]);
-          if (pathOk(s)) this.p = s;
+          this.p = pathOk(s) ? s : null;
         },
         onLeave: function (r) {
-          if (this.p === undefined) return;
           var fd = r.toInt32();
-          if (fd >= 0) {
+          if (fd < 0) return;
+          // every successful open claims the fd — evicts stale mappings
+          // (fd reuse without visible close was misattributing payloads)
+          if (this.p !== null) {
             fMap[fd] = this.p;
             send({ ev: 'fio', op: 'open', path: this.p, fd: fd });
+          } else if (fMap[fd] !== undefined) {
+            delete fMap[fd];
           }
         }
       });
@@ -158,16 +162,44 @@ Java.perform(function () {
         }
       });
     });
-    // fd recycling would misattribute payloads — drop fMap on close
-    var ca = Module.findExportByName('libc.so', 'close');
-    if (ca !== null) {
+    // fd recycling would misattribute payloads — drop fMap on close and
+    // on every non-file fd producer (socket/pipe/dup claim recycled fds)
+    ['close', '__close'].forEach(function (nm) {
+      var ca = Module.findExportByName('libc.so', nm);
+      if (ca === null) return;
       Interceptor.attach(ca, {
         onEnter: function (x) {
           var fd = x[0].toInt32();
           if (fMap[fd] !== undefined) delete fMap[fd];
         }
       });
-    }
+    });
+    ['socket', 'accept', 'accept4', 'dup', 'eventfd', 'eventfd2',
+     'memfd_create', 'timerfd_create'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onLeave: function (r) {
+          var fd = r.toInt32();
+          if (fd >= 0 && fMap[fd] !== undefined) delete fMap[fd];
+        }
+      });
+    });
+    ['pipe', 'pipe2'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, {
+        onLeave: function (r) {
+          if (r.toInt32() !== 0) return;
+          try {
+            var f0 = this.a[0].readU32(), f1 = this.a[0].add(4).readU32();
+            if (fMap[f0] !== undefined) delete fMap[f0];
+            if (fMap[f1] !== undefined) delete fMap[f1];
+          } catch (e) {}
+        },
+        onEnter: function (x) { this.a = x; }
+      });
+    });
     send({ ev: 'hook', msg: 'fio tap installed' });
   } catch (e) {
     send({ ev: 'hook', msg: 'fio tap failed: ' + e });
