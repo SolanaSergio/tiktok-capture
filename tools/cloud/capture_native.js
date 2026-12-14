@@ -483,40 +483,98 @@ function installMetaTaps(base) {
       var msA = new NativeFunction(base.add(0xb88c1), 'pointer',
           ['pointer', 'pointer', 'int', 'int', 'uint64', 'pointer',
            'pointer']);
-      // 1. JSON init (natural 0x4000001 shape — aid + b64 seed array)
-      var r1 = msA(env, cls, 0x4000001, 0, 0,
-                   newJStr(env, ORA_INIT_JSON), NULL);
-      send({ ev: 'oracle', step: 'init', ret: String(r1) });
-      // 2. mint the sign handle (natural: 0x4000002 '473824' -> boxed Long)
-      var r2 = msA(env, cls, 0x4000002, 0, 0,
-                   newJStr(env, '473824'), NULL);
-      // java.lang.Long on ART32: 4B klass + 4B lock, then long value @ +8
-      var hval = 0;
-      try { hval = r2.add(8).readS64(); } catch (e) {}
-      send({ ev: 'oracle', step: 'mint', ret: String(r2),
-             handle: String(hval),
-             h64: '0x' + (hval >>> 0).toString(16) +
-                  ((hval / 0x100000000) | 0).toString(16) });
-      if (!hval && !r2.isNull()) {
-        send({ ev: 'oracle', step: 'note',
-               msg: 'handle field @+8 read as 0 — layout guess may be off' });
+      // ---- JNI-roundtrip call path ----
+      // Direct NativeFunction calls fault with SIGILL (caller-context
+      // check: our return address is frida memfd, not art/libart). Call
+      // MS.a through art itself instead: GetStaticMethodID(MS, "a") +
+      // CallStaticObjectMethodA — the native entry then sees art's own
+      // jni_trampoline as its caller. cls (the in-flight call's jclass)
+      // IS com.bytedance.mobsec.metasec.ov.MS for a static MS.a call.
+      var gsmid = jcall(113, 'pointer',
+                        ['pointer', 'pointer', 'pointer', 'pointer']);
+      var csoa = jcall(116, 'pointer',
+                       ['pointer', 'pointer', 'pointer', 'pointer']);
+      var msName = Memory.allocUtf8String('a');
+      var msSig = Memory.allocUtf8String(
+          '(IIJLjava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;');
+      var mid = null;
+      try { mid = gsmid(env, cls, msName, msSig); } catch (e) {}
+      send({ ev: 'oracle', step: 'mid', mid: mid === null ? 'null' : String(mid) });
+      var mkArr = jcall(176, 'pointer', ['pointer', 'int']);   // NewByteArray
+      var setArr = jcall(208, 'void',
+                        ['pointer', 'pointer', 'int', 'int', 'pointer']);
+      function callJNI(op, i1, handle, str, obj) {
+        var jv = Memory.alloc(40);
+        jv.writeU32(op);
+        jv.add(8).writeU32(i1);
+        jv.add(16).writeS64(handle);
+        jv.add(24).writePointer(str === null ? NULL : str);
+        jv.add(32).writePointer(obj === null ? NULL : obj);
+        return csoa(env, cls, mid, jv);
       }
-      // 3. controlled sign matrix
-      var urls = oraUrls();
-      var empty = emptyStrArr(env);
-      for (var i = 0; i < urls.length; i++) {
+      function callNative(op, i1, handle, str, obj) {
+        return msA(env, cls, op, i1, handle, str === null ? NULL : str,
+                   obj === null ? NULL : obj);
+      }
+      // L0: direct native call — replicates the natural 0x1000001 shape
+      // minus obj (mechanics test; expected to fault if caller-checked)
+      try {
+        var r0 = callNative(0x1000001, 0, 0, newJStr(env, 'd0088c'), null);
+        send({ ev: 'oracle', step: 'L0-native', ret: String(r0),
+               str: jstrRead(env, r0) });
+      } catch (e) {
+        send({ ev: 'oracle', step: 'L0-native', err: String(e) });
+      }
+      if (mid !== null && !mid.isNull()) {
+        // L1: JNI roundtrip sealed decode ('d0088c' -> ".msdata"),
+        // full natural shape incl. the byte[] cipher obj
         try {
-          var r3 = msA(env, cls, 0x3000001, 0, hval,
-                       newJStr(env, urls[i]), empty);
-          send({ ev: 'oracle', step: 'sign', url: urls[i],
-                 hdrs: jarrDec(env, r3) });
+          var ba = mkArr(env, 7);
+          var cbuf = Memory.alloc(7);
+          cbuf.writeByteArray([0x3b, 0x3f, 0x50, 0x48, 0x06, 0x60, 0x66]);
+          setArr(env, ba, 0, 7, cbuf);
+          var r1 = callJNI(0x1000001, 0, 0, newJStr(env, 'd0088c'), ba);
+          send({ ev: 'oracle', step: 'L1-decode', ret: String(r1),
+                 str: jstrRead(env, r1) });
         } catch (e) {
-          send({ ev: 'oracle', step: 'sign-err', url: urls[i],
-                 err: String(e) });
+          send({ ev: 'oracle', step: 'L1-decode', err: String(e) });
+        }
+        // L2: JSON init via JNI roundtrip
+        try {
+          var r2 = callJNI(0x4000001, 0, 0, newJStr(env, ORA_INIT_JSON),
+                           null);
+          send({ ev: 'oracle', step: 'L2-init', ret: String(r2) });
+        } catch (e) {
+          send({ ev: 'oracle', step: 'L2-init', err: String(e) });
+        }
+        // L3: mint the sign handle
+        var hval = 0;
+        try {
+          var r3 = callJNI(0x4000002, 0, 0, newJStr(env, '473824'), null);
+          try { hval = r3.add(8).readS64(); } catch (e) {}
+          send({ ev: 'oracle', step: 'L3-mint', ret: String(r3),
+                 handle: String(hval) });
+        } catch (e) {
+          send({ ev: 'oracle', step: 'L3-mint', err: String(e) });
+        }
+        if (hval) {
+          var urls = oraUrls();
+          var empty = emptyStrArr(env);
+          for (var i = 0; i < urls.length; i++) {
+            try {
+              var r4 = callJNI(0x3000001, 0, hval, newJStr(env, urls[i]),
+                               empty);
+              send({ ev: 'oracle', step: 'sign', url: urls[i],
+                     hdrs: jarrDec(env, r4) });
+            } catch (e) {
+              send({ ev: 'oracle', step: 'sign-err', url: urls[i],
+                     err: String(e) });
+            }
+          }
+          ORACLE.ran = true;
+          send({ ev: 'oracle', step: 'done' });
         }
       }
-      ORACLE.ran = true;
-      send({ ev: 'oracle', step: 'done' });
     } catch (e) {
       send({ ev: 'oracle', step: 'error', err: String(e) });
     }
