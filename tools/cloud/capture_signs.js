@@ -89,6 +89,10 @@ function whenJava(fn) {
   try {
     (JV_TRIES % 3 === 0 ? Java.performNow : Java.perform)(fn);
   } catch (e) {
+    // surface the real failure mode early — silent retries hid whether
+    // this is 'Java API not available' vs 'AttachCurrentThread -1'
+    if (JV_TRIES === 1 || JV_TRIES % 20 === 0)
+      send({ ev: 'error', desc: 'java not ready (' + JV_TRIES + '): ' + e });
     if (JV_TRIES < 400) setTimeout(function () { whenJava(fn); }, 250);
     else send({ ev: 'error', desc: 'java never ready: ' + e });
   }
