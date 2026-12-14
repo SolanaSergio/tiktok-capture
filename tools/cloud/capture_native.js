@@ -499,89 +499,53 @@ function installMetaTaps(base) {
     if (ORACLE.busy || ORACLE.ran || ORACLE.tried) return;
     ORACLE.busy = true;
     try {
-      // capture JavaVM + a global ref of the MS jclass for the deferred
-      // thread (local refs die when the natural call's frame pops)
-      try {
-        var vmOut = Memory.alloc(Process.pointerSize);
-        var gjvm = jcall(219, 'pointer', ['pointer', 'pointer']);
-        gjvm(env, vmOut);
-        ORACLE.vm = vmOut.readPointer();
-        var ngref = jcall(21, 'pointer', ['pointer', 'pointer']);
-        ORACLE.gcls = ngref(env, cls);
-      } catch (e) {
-        send({ ev: 'oracle', step: 'capture', err: String(e) });
-      }
-      ORACLE.env0 = env;
       var msA = new NativeFunction(base.add(0xb88c1), 'pointer',
           ['pointer', 'pointer', 'int', 'int', 'uint64', 'pointer',
            'pointer']);
-      // (a) inline piggyback — one op, purely diagnostic now
+      var mkArr = jcall(176, 'pointer', ['pointer', 'int']);
+      var setArr = jcall(208, 'void',
+                        ['pointer', 'pointer', 'int', 'int', 'pointer']);
+      // I1: sealed decode with the FULL natural shape (byte[] cipher obj
+      // — 'd0088c' + Oz9QSAZgZg== -> ".msdata"); proves arg plumbing
       try {
-        var r0 = msA(env, cls, 0x1000001, 0, 0,
-                     newJStr(env, 'd0088c'), NULL);
-        send({ ev: 'oracle', step: 'inline-native', ret: String(r0),
-               str: jstrRead(env, r0) });
-      } catch (e) {
-        send({ ev: 'oracle', step: 'inline-native', err: String(e) });
-      }
-    } catch (e) {
-      send({ ev: 'oracle', step: 'error', err: String(e) });
-    }
-    ORACLE.busy = false;
-    ORACLE.tried = true;
-    // (b) deferred matrix on the frida JS thread
-    if (ORACLE.vm !== null && ORACLE.gcls !== null) {
-      setTimeout(function () { deferredMatrix(); }, 50);
-    }
-  }
-  function deferredMatrix() {
-    try {
-      // attach the JS thread to the VM -> fresh, valid JNIEnv
-      var vmt = ORACLE.vm.readPointer();       // JavaVM vtable
-      var act = new NativeFunction(vmt.add(4 * 4).readPointer(),
-                                   'int', ['pointer', 'pointer', 'pointer']);
-      var envOut = Memory.alloc(Process.pointerSize);
-      var rc = act(ORACLE.vm, envOut, NULL);
-      var env = envOut.readPointer();
-      send({ ev: 'oracle', step: 'attach', rc: rc, env: String(env) });
-      if (rc !== 0 || env.isNull()) return;
-      var msA = new NativeFunction(base.add(0xb88c1), 'pointer',
-          ['pointer', 'pointer', 'int', 'int', 'uint64', 'pointer',
-           'pointer']);
-      // T1: sealed decode — the natural op shape
-      try {
-        var r1 = msA(env, ORACLE.gcls, 0x1000001, 0, 0,
-                     newJStr(env, 'd0088c'), NULL);
-        send({ ev: 'oracle', step: 'T1-decode', ret: String(r1),
+        var ba = mkArr(env, 7);
+        var cbuf = Memory.alloc(7);
+        cbuf.writeByteArray([0x3b, 0x3f, 0x50, 0x48, 0x06, 0x60, 0x66]);
+        setArr(env, ba, 0, 7, cbuf);
+        var r1 = msA(env, cls, 0x1000001, 0, 0, newJStr(env, 'd0088c'),
+                     ba);
+        send({ ev: 'oracle', step: 'I1-decode', ret: String(r1),
                str: jstrRead(env, r1) });
       } catch (e) {
-        send({ ev: 'oracle', step: 'T1-decode', err: String(e) });
+        send({ ev: 'oracle', step: 'I1-decode', err: String(e) });
       }
-      // T2: JSON init
+      // I2: JSON init (natural shape; the calling thread has the TLS the
+      // dispatch needs — detached threads fault at 0x4)
       try {
-        var r2 = msA(env, ORACLE.gcls, 0x4000001, 0, 0,
+        var r2 = msA(env, cls, 0x4000001, 0, 0,
                      newJStr(env, ORA_INIT_JSON), NULL);
-        send({ ev: 'oracle', step: 'T2-init', ret: String(r2) });
+        send({ ev: 'oracle', step: 'I2-init', ret: String(r2) });
       } catch (e) {
-        send({ ev: 'oracle', step: 'T2-init', err: String(e) });
+        send({ ev: 'oracle', step: 'I2-init', err: String(e) });
       }
-      // T3: mint handle
+      // I3: mint the sign handle
       var hval = 0;
       try {
-        var r3 = msA(env, ORACLE.gcls, 0x4000002, 0, 0,
-                     newJStr(env, '473824'), NULL);
+        var r3 = msA(env, cls, 0x4000002, 0, 0, newJStr(env, '473824'),
+                     NULL);
         try { hval = r3.add(8).readS64(); } catch (e) {}
-        send({ ev: 'oracle', step: 'T3-mint', ret: String(r3),
+        send({ ev: 'oracle', step: 'I3-mint', ret: String(r3),
                handle: String(hval) });
       } catch (e) {
-        send({ ev: 'oracle', step: 'T3-mint', err: String(e) });
+        send({ ev: 'oracle', step: 'I3-mint', err: String(e) });
       }
+      // I4: controlled sign matrix — these hit the xgtap pins
       if (hval) {
         var urls = oraUrls();
         var empty = emptyStrArr(env);
         for (var i = 0; i < urls.length; i++) {
           try {
-            var r4 = msA(env, ORACLE.gcls, 0x3000001, 0, hval,
+            var r4 = msA(env, cls, 0x3000001, 0, hval,
                          newJStr(env, urls[i]), empty);
             send({ ev: 'oracle', step: 'sign', url: urls[i],
                    hdrs: jarrDec(env, r4) });
@@ -594,8 +558,10 @@ function installMetaTaps(base) {
         send({ ev: 'oracle', step: 'done' });
       }
     } catch (e) {
-      send({ ev: 'oracle', step: 'deferred-error', err: String(e) });
+      send({ ev: 'oracle', step: 'error', err: String(e) });
     }
+    ORACLE.busy = false;
+    ORACLE.tried = true;
   }
   try {
     // 0xb88c1 = MS.a JNI entry as a MODULE OFFSET (Thumb bit in bit0).
