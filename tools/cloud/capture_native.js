@@ -223,7 +223,7 @@ function installMetaTaps(base) {
                  key: k, inp: inp, st: st.map(String) });
           // cryptap hits only ever run on metasec threads — oracle
           // trigger (no-op until vm+gcls captured, gated after that)
-          tryWorkerOracle();
+          tryWorkerOracle(this.threadId);
         }
       });
     } catch (e) {}
@@ -378,7 +378,7 @@ function installMetaTaps(base) {
         // openat runs on a metasec thread whose TLS the dispatch needs
         if (this.path !== undefined && this.path !== null &&
             /msdata|mssdk/.test(this.path)) {
-          tryWorkerOracle();
+          tryWorkerOracle(this.threadId);
         }
       },
       onLeave: function (r) {
@@ -506,7 +506,7 @@ function installMetaTaps(base) {
       b + fx + '&z=1'    // V2
     ];
   }
-  function runOracle(env, cls) {
+  function runOracle(env, cls, tid) {
     if (ORACLE.busy || ORACLE.ran || ORACLE.tried) return;
     ORACLE.busy = true;
     try {
@@ -570,8 +570,50 @@ function installMetaTaps(base) {
       if (hval) {
         var urls = oraUrls();
         var empty = emptyStrArr(env);
+        // stalker the FIRST sign call: no hooked fn fires inside
+        // 0x3000001, so trace every call-target the path executes —
+        // the callee list names the cipher producer offline.
+        var stalked = false;
         for (var i = 0; i < urls.length; i++) {
           try {
+            if (tid && !stalked) {
+              stalked = true;
+              var tgts = {};
+              var baseU = base.toUInt32();
+              Stalker.follow(tid, {
+                events: { call: true },
+                onReceive: function (data) {
+                  try {
+                    var u = new Uint32Array(data);
+                    // EvexCallEvent: [type, location, target, depth]
+                    for (var o = 0; o + 3 < u.length; o += 4) {
+                      var rel = (u[o + 2] - baseU) | 0;
+                      var k = '0x' + (rel >>> 0).toString(16);
+                      tgts[k] = (tgts[k] || 0) + 1;
+                    }
+                  } catch (e) {}
+                }
+              });
+              try {
+                var r4 = msA(env, cls, 0x3000001, 0, hval,
+                             P(newJStr(env, urls[0])), P(empty));
+                send({ ev: 'oracle', step: 'sign', url: urls[0],
+                       tag: 'stalked', hdrs: jarrDec(env, r4) });
+              } finally {
+                Stalker.unfollow(tid);
+                Stalker.flush();
+              }
+              var keys = Object.keys(tgts);
+              var tot = 0;
+              keys.forEach(function (kk) { tot += tgts[kk]; });
+              send({ ev: 'signtrace', calls: keys.length, total: tot });
+              for (var k = 0; k < keys.length; k += 60) {
+                send({ ev: 'signtrace', sites:
+                       keys.slice(k, k + 60).map(function (kk) {
+                         return kk + 'x' + tgts[kk]; }) });
+              }
+              continue;
+            }
             var r4 = msA(env, cls, 0x3000001, 0, hval,
                          P(newJStr(env, urls[i])), P(empty));
             send({ ev: 'oracle', step: 'sign', url: urls[i],
@@ -630,7 +672,7 @@ function installMetaTaps(base) {
   // worker-thread trigger: call msA on an app's own metasec thread
   // (svctap .msdata opens / cryptap hits run on it) — its TLS is what
   // the dispatch needs. GetEnv yields the thread's live JNIEnv.
-  function tryWorkerOracle() {
+  function tryWorkerOracle(tid) {
     try {
       if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
       if (ORACLE.vm === null || !ORACLE.gcls) return;
@@ -641,8 +683,8 @@ function installMetaTaps(base) {
       if (ge2(ORACLE.vm, es2, 0x10006) === 0) {
         var env3 = es2.readPointer();
         send({ ev: 'oracle', step: 'worker-trigger',
-               env: env3.toString() });
-        runOracle(env3, ORACLE.gcls);
+               env: env3.toString(), tid: tid });
+        runOracle(env3, ORACLE.gcls, tid);
       }
     } catch (e) {}
   }
@@ -658,6 +700,7 @@ function installMetaTaps(base) {
         // risky reads so a mid-onEnter fault can't leave it unset).
         var env = x[0];
         ORACLE.cEnv = env;
+        ORACLE.cTid = this.threadId;
         ORACLE.cCls = (x[1] !== undefined && x[1] !== null) ? x[1]
                                                           : this.context.r1;
         ORACLE.cOp = this.context.r2.toInt32();
@@ -744,7 +787,8 @@ function installMetaTaps(base) {
         }
         if (!ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
             ORACLE.cEnv !== undefined && ORACLE.cCls !== undefined) {
-          try { runOracle(ORACLE.cEnv, ORACLE.cCls); } catch (e) {
+          try { runOracle(ORACLE.cEnv, ORACLE.cCls, ORACLE.cTid); }
+          catch (e) {
             send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
           }
         }
