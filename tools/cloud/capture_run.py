@@ -413,32 +413,19 @@ def main():
             f.write(line + '\n')
             time.sleep(0.3)
 
-        # decode-sweep: re-query sealed strings seen this run through the
-        # oracle — confirms 0x1000001 is a pure (handle,cipher)->str decoder
-        # and grows the dictionary for handles not yet naturally invoked.
-        import base64 as _b64
-        for hstr, b64c in DEC_SWEEP[:12]:
-            if getattr(sess, 'is_detached', False):
-                break
-            box = {}
-            def _dcall(h=hstr, b=b64c):
-                try:
-                    box['res'] = script.exports.callk(0x1000001, h, b)
-                except Exception as e:
-                    box['exc'] = e
-            t = threading.Thread(target=_dcall, daemon=True)
-            t.start()
-            t.join(15)
-            res = box.get('res', {'error': 'timeout' if t.is_alive()
-                                  else str(box.get('exc'))[:120]})
-            line = json.dumps({'ev': 'dec_probe', 'h': hstr, 'b64': b64c,
-                               'res': res})
-            print(line[:2000], flush=True)
-            f.write(line + '\n')
-            time.sleep(0.2)
+        # re-run family hooks — facade classes load lazily, so by probe
+        # time many more are present than at dumpGuest attach time.
+        # (crash-isolated inside the script; safe to invoke repeatedly)
+        try:
+            script.exports.hookfamily()
+        except Exception:
+            pass
+        time.sleep(0.5)
 
-        # getter-sweep: opcodes that may return the sdi/token material —
-        # feed each with sdi_key strings, log whatever comes back
+        # getter-sweep FIRST: dec_probe's callk(0x1000001, bad-handle)
+        # crashes the app — anything after a destroyed script is lost.
+        # opcodes that may return the sdi/token material — feed each with
+        # sdi_key strings, log whatever comes back
         for op, sarg in ((0x10003, 'sdi_v2'), (0x10007, 'sdi_v2'),
                          (0x1000010, 'sdi'), (0x1000011, 'sdi'),
                          (0x1000022, 'sdi_v2'), (0x1000023, 'sdi_v2'),
@@ -466,6 +453,31 @@ def main():
             print(line[:1000], flush=True)
             f.write(line + '\n')
             time.sleep(0.15)
+
+        # decode-sweep: re-query sealed strings seen this run through the
+        # oracle — confirms 0x1000001 is a pure (handle,cipher)->str decoder
+        # and grows the dictionary for handles not yet naturally invoked.
+        # LAST: bogus handles crash the guest process.
+        import base64 as _b64
+        for hstr, b64c in DEC_SWEEP[:12]:
+            if getattr(sess, 'is_detached', False):
+                break
+            box = {}
+            def _dcall(h=hstr, b=b64c):
+                try:
+                    box['res'] = script.exports.callk(0x1000001, h, b)
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_dcall, daemon=True)
+            t.start()
+            t.join(15)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'dec_probe', 'h': hstr, 'b64': b64c,
+                               'res': res})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
+            time.sleep(0.2)
 
         # hold teardown until the guest-memory dump lands (ctx bucket is
         # sent first; only the early cycles need the full dump)

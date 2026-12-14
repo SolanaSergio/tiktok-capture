@@ -401,14 +401,14 @@ function doHook() {
     Java.perform(function () {
       var skip = {'ms.bd.o.k': 1, 'com.bytedance.mobsec.metasec.ov.MS': 1,
                   'java.lang.Thread': 1};
-      var re = /mobsec|metasec|matrix|DmtSec|SecApi|X\.0Arm|X\.0BnU|TTNet/i;
+      var re = /com\.bytedance\.(mobsec|dmtsec)|secapi|MSJavaCpp|ms\.bd\.|DmtSec|SecApi|X\.0Arm|X\.0BnU/i;
       var classes = Java.enumerateLoadedClassesSync().filter(function (c) {
         return re.test(c) && c.indexOf('android.') !== 0 &&
-               c.indexOf('java.') !== 0 && !skip[c];
+               c.indexOf('java.') !== 0 && c.indexOf('[L') !== 0 && !skip[c];
       });
       send({ ev: 'fam', msg: 'matched ' + classes.length + ' classes',
              classes: classes });
-      classes.forEach(function (cn) {
+      classes.forEach(function (cn) { try {
         var cls;
         try { cls = Java.use(cn); } catch (e) { return; }
         var ms;
@@ -448,7 +448,9 @@ function doHook() {
           } catch (e) {}
         });
         send({ ev: 'fam', msg: 'hooked ' + n + ' methods on ' + cn });
-      });
+      } catch (e) {
+        send({ ev: 'fam', msg: 'hook failed on ' + cn + ': ' + e });
+      }});
     });
   }
   rpc.exports.hookfamily = function () { famHooked = false; hookFamily(); };
@@ -501,7 +503,6 @@ function doHook() {
       }
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
-      hookFamily();
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
@@ -651,6 +652,11 @@ function doHook() {
                ' buckets' });
       }
       send({ ev: 'memdump', msg: 'done' });
+      // LAST: family hooks can kill the process (hooking clinit-heavy
+      // classes crashes it) — run after every byte of state is dumped
+      try { hookFamily(); } catch (e) {
+        send({ ev: 'fam', msg: 'hookFamily failed: ' + e });
+      }
     } catch (e) {
       send({ ev: 'memdump', msg: 'failed: ' + e });
     }
