@@ -278,7 +278,7 @@ def main():
                     memdump_done[0] = True
                 if isinstance(p, dict) and p.get('ev') in (
                         'ka', 'msb', 'fio', 'xgtap', 'svctap',
-                        'cryptap', 'plttap', 'plttap-agg', 'oracle'):
+                        'cryptap', 'plttap', 'plttap-agg', 'oracle', 'oracle-xcp'):
                     ka_seen[0] += 1
                     a0 = p.get('args') or []
                     if a0[:1] == [16777217] and len(a0) > 3 \
