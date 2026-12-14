@@ -278,7 +278,7 @@ def main():
                     memdump_done[0] = True
                 if isinstance(p, dict) and p.get('ev') in (
                         'ka', 'msb', 'fio', 'xgtap', 'svctap',
-                        'cryptap', 'plttap'):
+                        'cryptap', 'plttap', 'plttap-agg'):
                     ka_seen[0] += 1
                     a0 = p.get('args') or []
                     if a0[:1] == [16777217] and len(a0) > 3 \
@@ -295,7 +295,11 @@ def main():
                             and len(a[4]['arr']) > 0):
                         nat_sign[0] = (a[3], a[4]['arr'], p['ret']['arr'])
                 line = json.dumps(p)
-                print(line[:300], flush=True)
+                # stdout carries every event — plttap/plttap-agg flood
+                # would bloat GHA logs and slow the runner; disk keeps all.
+                if not (isinstance(p, dict)
+                        and p.get('ev') in ('plttap', 'plttap-agg')):
+                    print(line[:300], flush=True)
                 f.write(line + '\n')
             elif m['type'] == 'error':
                 print('SCRIPT ERROR:', m.get('description'),

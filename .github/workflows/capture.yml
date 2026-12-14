@@ -64,6 +64,12 @@ jobs:
           timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) python3 capture_run.py "${{ inputs.duration }}" || true
           wc -l capture.jsonl || true
 
+      - name: analyze capture (summary)
+        if: inputs.backend == 'redroid' || inputs.backend == 'redroid-arm'
+        run: |
+          cd tools/cloud
+          [ -f capture.jsonl ] && python3 analyze_capture.py capture.jsonl || true
+
       # ---------- avd backend ----------
       - name: KVM diagnostics + access
         if: inputs.backend == 'avd'
@@ -101,6 +107,13 @@ jobs:
           name: capture-jsonl
           path: tools/cloud/capture.jsonl
           if-no-files-found: warn
+
+      - name: upload capture summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-summary
+          path: tools/cloud/capture.jsonl.summary.json
+          if-no-files-found: ignore
 
       - name: interactive debug session
         if: inputs.tmate == 'true'

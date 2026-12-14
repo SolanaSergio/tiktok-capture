@@ -280,6 +280,13 @@ function installMetaTaps(base) {
               close: 0x13f38, read: 0x141cc, munmap: 0x13e3c,
               mkdir: 0x14244, unlink: 0x14238, rename: 0x14250 };
   var guestFp = {};
+  var plttapAgg = {};
+  setInterval(function () {
+    var live = {};
+    for (var k in plttapAgg) live[k] = plttapAgg[k];
+    if (Object.keys(live).length)
+      send({ ev: 'plttap-agg', counts: live });
+  }, 10000);
   Object.keys(PLT).forEach(function (nm) {
     try {
       Interceptor.attach(base.add(PLT[nm]), {
@@ -298,6 +305,14 @@ function installMetaTaps(base) {
           var ev = { ev: 'plttap', fn: nm, at: offOf(this.context.lr) };
           if (path) ev.path = path;
           if (nm === 'fread') { ev.n = x[1].toInt32() * x[2].toInt32(); this.buf = x[0]; }
+          // aggregate: non-ms paths flood (56k+/cycle on ARM) — only
+          // ms-path events ship individually, the rest are counted
+          // per (fn, lr-site) and flushed periodically as plttap-agg.
+          if (!path || !/msdata|mssdk|\.ms[pf]/.test(path)) {
+            var ak = nm + '@' + ev.at;
+            plttapAgg[ak] = (plttapAgg[ak] || 0) + 1;
+            return;
+          }
           send(ev);
         },
         onLeave: function (r) {
@@ -305,11 +320,13 @@ function installMetaTaps(base) {
               /msdata|mssdk|\.ms[pf]/.test(this.path)) {
             guestFp[r.toString()] = this.path;
           }
-          if (this.buf !== undefined) {
-            var h = null;
-            try { h = nhex(this.buf.readByteArray(48)); } catch (e) {}
-            send({ ev: 'plttap', fn: 'fread-data', path: guestFp[this.fp], head: h });
-          }
+              if (this.buf !== undefined) {
+                var h = null;
+                try { h = nhex(this.buf.readByteArray(48)); } catch (e) {}
+                var fdp = guestFp[this.fp];
+                if (fdp && /msdata|mssdk|\.ms[pf]/.test(fdp))
+                  send({ ev: 'plttap', fn: 'fread-data', path: fdp, head: h });
+              }
           if (nm === 'close' && this.fp !== undefined) delete guestFp[this.fp];
         }
       });
