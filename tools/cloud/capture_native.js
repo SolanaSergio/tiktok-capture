@@ -594,7 +594,9 @@ function installMetaTaps(base) {
         if (jniTab === null) {
           try { jniTab = env.readPointer(); } catch (e) {}
         }
-        this.env = env; this.jstr = jstr; this.cls = x[1];
+        this.env = env; this.jstr = jstr;
+        this.cls = (x[1] !== undefined && x[1] !== null) ? x[1]
+                                                          : this.context.r1;
         this.opNat = this.context.r2.toInt32();
         var s = jstr.isNull() ? null : jstrRead(env, jstr);
         send({ ev: 'ka', op: this.context.r2.toInt32(),
@@ -629,6 +631,13 @@ function installMetaTaps(base) {
         // piggyback on the natural call's RETURN: the dispatch lock is
         // free and thread state settled — calling the sign op from INSIDE
         // the in-flight call (onEnter) aborts mid-pipeline.
+        if (!ORACLE.diag) {
+          ORACLE.diag = true;
+          send({ ev: 'oracle-diag', opNat: this.opNat,
+                 cls: this.cls === undefined ? 'undef' : String(this.cls),
+                 env: this.env === undefined ? 'undef' : String(this.env),
+                 ran: ORACLE.ran, busy: ORACLE.busy, tried: ORACLE.tried });
+        }
         if (!ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
             this.opNat === 0x1000001 && this.env !== null && this.cls) {
           try { runOracle(this.env, this.cls); } catch (e) {
