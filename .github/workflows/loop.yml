@@ -104,8 +104,8 @@ jobs:
             timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) \
               python3 capture_run.py "${{ inputs.duration }}" || true
             wc -l capture.jsonl || true
-            cp capture.jsonl "/tmp/$CYC.jsonl" 2>/dev/null || true
-            pushcap "$CYC.jsonl" "/tmp/$CYC.jsonl"
+            gzip -c capture.jsonl > "/tmp/$CYC.jsonl.gz" 2>/dev/null || true
+            pushcap "$CYC.jsonl.gz" "/tmp/$CYC.jsonl.gz"
             echo "[loop] ===== $CYC pushed $(date -u +%H:%M:%S) ====="
           done
 
