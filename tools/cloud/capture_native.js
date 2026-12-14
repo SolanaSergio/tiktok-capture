@@ -585,21 +585,24 @@ function installMetaTaps(base) {
     // ~213MB past the module, which "installed" but never fired.
     Interceptor.attach(base.add(0xb88c1), {
       onEnter: function (x) {
+        // NB: `this` is NOT shared with onLeave on this frida build —
+        // carry per-call state through ORACLE instead (set BEFORE any
+        // risky reads so a mid-onEnter fault can't leave it unset).
+        var env = x[0];
+        ORACLE.cEnv = env;
+        ORACLE.cCls = (x[1] !== undefined && x[1] !== null) ? x[1]
+                                                          : this.context.r1;
+        ORACLE.cOp = this.context.r2.toInt32();
         var sp = this.context.sp;
         var lo = nr32(sp), hi = nr32(sp.add(4));
         var handle = hi * 0x100000000 + lo;
         var jstr = ptr(np32(nr32(sp.add(8))));
         var jobj = ptr(np32(nr32(sp.add(12))));
-        var env = x[0];
         if (jniTab === null) {
           try { jniTab = env.readPointer(); } catch (e) {}
         }
-        this.env = env; this.jstr = jstr;
-        this.cls = (x[1] !== undefined && x[1] !== null) ? x[1]
-                                                          : this.context.r1;
-        this.opNat = this.context.r2.toInt32();
         var s = jstr.isNull() ? null : jstrRead(env, jstr);
-        send({ ev: 'ka', op: this.context.r2.toInt32(),
+        send({ ev: 'ka', op: ORACLE.cOp,
                i1: this.context.r3.toInt32(),
                handle: String(handle), hhex: '0x' + handle.toString(16),
                str: s, jobj: jobj.toString(),
@@ -607,13 +610,13 @@ function installMetaTaps(base) {
       },
       onLeave: function (r) {
         // decode String[] / Long returns via env fns (vtable idx 171/173/169)
-        var env = this.env;
+        var env = ORACLE.cEnv;
         var out = { ev: 'ka-ret', ret: r.toString() };
         try {
-          if (!r.isNull() && jniTab !== null) {
+          if (!r.isNull() && jniTab !== null && env !== undefined) {
             var gl = jcall(171, 'int', ['pointer', 'pointer']);
             var ge = jcall(173, 'pointer', ['pointer', 'pointer', 'int']);
-            if (gl !== null && ge !== null && env !== null) {
+            if (gl !== null && ge !== null) {
               var envp = ptr(env.toString());
               var n = gl(envp, r);
               if (n >= 0 && n < 64) {
@@ -633,14 +636,17 @@ function installMetaTaps(base) {
         // the in-flight call (onEnter) aborts mid-pipeline.
         if (!ORACLE.diag) {
           ORACLE.diag = true;
-          send({ ev: 'oracle-diag', opNat: this.opNat,
-                 cls: this.cls === undefined ? 'undef' : String(this.cls),
-                 env: this.env === undefined ? 'undef' : String(this.env),
+          send({ ev: 'oracle-diag', cOp: ORACLE.cOp,
+                 cCls: ORACLE.cCls === undefined ? 'undef'
+                                               : String(ORACLE.cCls),
+                 cEnv: ORACLE.cEnv === undefined ? 'undef'
+                                                 : String(ORACLE.cEnv),
                  ran: ORACLE.ran, busy: ORACLE.busy, tried: ORACLE.tried });
         }
         if (!ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
-            this.opNat === 0x1000001 && this.env !== null && this.cls) {
-          try { runOracle(this.env, this.cls); } catch (e) {
+            ORACLE.cOp === 0x1000001 && ORACLE.cEnv !== undefined &&
+            ORACLE.cCls !== undefined) {
+          try { runOracle(ORACLE.cEnv, ORACLE.cCls); } catch (e) {
             send({ ev: 'oracle', step: 'trigger-err', err: String(e) });
           }
         }
