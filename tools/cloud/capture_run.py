@@ -417,6 +417,25 @@ def main():
         run_cycle(cycle)
     f.close()
 
+    # filesystem pull — metasec's KV traffic bypasses libc (translated
+    # syscalls) so we just cat the store post-capture. base64 each file
+    # into the jsonl so it lands in the artifact.
+    msd = f'/data/user/0/{PKG}/files/.msdata'
+    print('[+] msdata pull:', flush=True)
+    listing = dc(f'find {msd} -type f 2>/dev/null', cap=20)
+    fl = open(OUT, 'a')
+    for path in listing.splitlines():
+        path = path.strip()
+        if not path:
+            continue
+        b64 = dc(f'base64 -w0 {path} 2>/dev/null', cap=30)
+        sz = dc(f'stat -c %s {path} 2>/dev/null', cap=10)
+        line = json.dumps({'ev': 'msfile', 'path': path,
+                           'size': sz, 'b64': b64})
+        print(line[:200] + ('...' if len(line) > 200 else ''), flush=True)
+        fl.write(line + '\n')
+    fl.close()
+
     # post-mortem: why did the script die (if it did)?
     alive = wait_pid(PKG, timeout=5)
     print(f'[+] post: app alive={bool(alive)}', flush=True)
