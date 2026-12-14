@@ -371,6 +371,27 @@ function installMetaTaps(base) {
           ev.a = [x[0].toString(), x[1].toString(), x[2].toString()];
         }
         send(ev);
+        // worker-thread oracle: .msdata openat runs ON the metasec
+        // worker thread — it carries the TLS the dispatch needs (a
+        // frida-attached thread faults inside msA). GetEnv yields the
+        // live JNIEnv of THIS app thread; gcls is a real global ref.
+        if (this.path !== undefined && this.path !== null &&
+            /msdata|mssdk/.test(this.path) &&
+            !ORACLE.ran && !ORACLE.busy && !ORACLE.tried &&
+            ORACLE.vm !== null && ORACLE.gcls) {
+          try {
+            var ge2 = new NativeFunction(
+              ORACLE.vm.readPointer().add(6 * 4).readPointer(),
+              'int', ['pointer', 'pointer', 'int']);
+            var es2 = Memory.alloc(8);
+            if (ge2(ORACLE.vm, es2, 0x10006) === 0) {
+              var env3 = es2.readPointer();
+              send({ ev: 'oracle', step: 'worker-trigger',
+                     env: env3.toString() });
+              runOracle(env3, ORACLE.gcls);
+            }
+          } catch (e) {}
+        }
       },
       onLeave: function (r) {
         var fd = r.toInt32();
