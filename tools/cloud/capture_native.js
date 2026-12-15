@@ -573,58 +573,8 @@ function installMetaTaps(base) {
         // stalker the FIRST sign call: no hooked fn fires inside
         // 0x3000001, so trace every call-target the path executes —
         // the callee list names the cipher producer offline.
-        var stalked = false;
         for (var i = 0; i < urls.length; i++) {
           try {
-            if (tid && !stalked) {
-              stalked = true;
-              var tgts = {};
-              var baseU = base.toUInt32();
-              var rawSent = false;
-              Stalker.follow(tid, {
-                events: { call: true, block: true },
-                onReceive: function (data) {
-                  try {
-                    if (!rawSent) {
-                      rawSent = true;
-                      send({ ev: 'st-raw', n: data.byteLength,
-                             head: nhex(data.slice(0, 64)) });
-                    }
-                    var u = new Uint32Array(data);
-                    // EvexCallEvent: [type, location, target, depth]
-                    for (var o = 0; o + 3 < u.length; o += 4) {
-                      var rel = (u[o + 2] - baseU) | 0;
-                      var k = '0x' + (rel >>> 0).toString(16);
-                      tgts[k] = (tgts[k] || 0) + 1;
-                    }
-                  } catch (e) {}
-                }
-              });
-              try {
-                var r4 = msA(env, cls, 0x3000001, 0, hval,
-                             P(newJStr(env, urls[0])), P(empty));
-                send({ ev: 'oracle', step: 'sign', url: urls[0],
-                       tag: 'stalked', hdrs: jarrDec(env, r4) });
-              } finally {
-                Stalker.unfollow(tid);
-                Stalker.flush();
-              }
-              // onReceive callbacks are queued on the message loop —
-              // they can't run while this synchronous block holds the
-              // thread. Emit after a delay so buffered events land first.
-              setTimeout(function () {
-                var keys = Object.keys(tgts);
-                var tot = 0;
-                keys.forEach(function (kk) { tot += tgts[kk]; });
-                send({ ev: 'signtrace', calls: keys.length, total: tot });
-                for (var k = 0; k < keys.length; k += 60) {
-                  send({ ev: 'signtrace', sites:
-                         keys.slice(k, k + 60).map(function (kk) {
-                           return kk + 'x' + tgts[kk]; }) });
-                }
-              }, 500);
-              continue;
-            }
             var r4 = msA(env, cls, 0x3000001, 0, hval,
                          P(newJStr(env, urls[i])), P(empty));
             send({ ev: 'oracle', step: 'sign', url: urls[i],
