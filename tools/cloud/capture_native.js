@@ -846,10 +846,19 @@ function installMetaTaps(base) {
   // interptap: the VM interpreter entry 0x2b7e8 (ARM mode, no |1).
   // Signature: blx r4(ctx, in[], desc_a, desc_b); in[] = trampoline C-args
   // (the sign request block), desc contents decode to program VAs.
-  var interptapN = 0;
+  var interptapN = 0, interpSeen = {};
   try {
     Interceptor.attach(base.add(0x2b7e8), {
       onEnter: function (a) {
+        // once per unique desc_a — bounded (~40 programs); INSIGN hits
+        // additionally get the full in[] dump below.
+        var descKey;
+        try { descKey = a[2].readU32().toString(16); } catch (e) { return; }
+        if (!interpSeen[descKey]) {
+          interpSeen[descKey] = 1;
+          send({ ev: 'interptap', desc: descKey, op: ORACLE.cOp,
+                 sign: INSIGN > 0, r2: a[2] + '', r3: a[3] + '' });
+        }
         if (INSIGN <= 0 || interptapN >= 24) return;
         interptapN++;
         var ev = { ev: 'interptap', n: interptapN,
