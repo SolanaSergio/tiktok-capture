@@ -678,7 +678,12 @@ function installMetaTaps(base) {
       send({ ev: 'oracle', step: 'error', err: String(e) });
     }
     ORACLE.busy = false;
-    ORACLE.tried = true;
+    // retry: an early-boot trigger can land inside the app's own fault
+    // loop (I2-init "illegal instruction"). Latch `tried` only on a
+    // successful run or after 5 attempts; cool down 1.5s between tries.
+    ORACLE.attempts = (ORACLE.attempts || 0) + 1;
+    ORACLE.lastTry = Date.now();
+    if (ORACLE.ran || ORACLE.attempts >= 5) ORACLE.tried = true;
   }
   // worker-thread trigger: call msA on an app's own metasec thread
   // (svctap .msdata opens / cryptap hits run on it) — its TLS is what
@@ -686,6 +691,7 @@ function installMetaTaps(base) {
   function tryWorkerOracle(tid) {
     try {
       if (ORACLE.ran || ORACLE.busy || ORACLE.tried) return;
+      if (ORACLE.lastTry && Date.now() - ORACLE.lastTry < 1500) return;
       if (ORACLE.vm === null || !ORACLE.gcls) return;
       var ge2 = new NativeFunction(
         ORACLE.vm.readPointer().add(6 * 4).readPointer(),
