@@ -887,6 +887,41 @@ function installMetaTaps(base) {
       });
     } catch (e) {}
   });
+  // interptap: the VM interpreter entry 0x2b7e8 (ARM mode, no |1).
+  // Signature: blx r4(ctx, in[], desc_a, desc_b); in[] = trampoline C-args
+  // (the sign request block), desc contents decode to program VAs.
+  var interptapN = 0;
+  try {
+    Interceptor.attach(base.add(0x2b7e8), {
+      onEnter: function (a) {
+        if (INSIGN <= 0 || interptapN >= 24) return;
+        interptapN++;
+        var ev = { ev: 'interptap', n: interptapN,
+          r0: a[0] + '', r1: a[1] + '', r2: a[2] + '', r3: a[3] + '' };
+        try {
+          var inA = [];
+          for (var i = 0; i < 8; i++) inA.push(a[1].add(i * 4).readU32());
+          ev.in = inA.map(function (v) { return '0x' + v.toString(16); });
+          ev.inD = inA.map(function (v) {
+            try {
+              var p = ptr(v);
+              var b = p.readByteArray(16);
+              return b ? Array.prototype.slice.call(new Uint8Array(b))
+                .map(function (x) { return ('0' + x.toString(16)).slice(-2); })
+                .join('') : null;
+            } catch (e) { return null; }
+          });
+        } catch (e) { ev.inErr = '' + e; }
+        ['r2', 'r3'].forEach(function (k) {
+          try { ev[k + 'c'] = '0x' + a[+k.slice(1)].readU32().toString(16); }
+          catch (e) {}
+        });
+        send(ev);
+      }
+    });
+    send({ ev: 'interptap', msg: 'installed' });
+  } catch (e) { send({ ev: 'interptap', msg: 'failed: ' + e }); }
+
   send({ ev: 'vmtap', msg: 'installed ' + VMOPS.length });
   setInterval(function () {
     try {
