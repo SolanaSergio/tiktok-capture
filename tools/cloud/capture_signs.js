@@ -80,6 +80,41 @@ function frameOf(a) {
 }
 
 var JV_TRIES = 0;
+var KFAC = null;
+function useAny(cn) {
+  if (KFAC !== null) {
+    try { return KFAC.use(cn); } catch (e) {}
+  }
+  try { return Java.use(cn); } catch (e0) {}
+  try {
+    var loaders = Java.enumerateClassLoadersSync();
+    for (var i = 0; i < loaders.length; i++) {
+      try {
+        var f = Java.ClassFactory.get(loaders[i]);
+        var c = f.use(cn);
+        KFAC = f;
+        send({ ev: 'hook', msg: 'loaded ' + cn + ' via ' + loaders[i].toString() });
+        return c;
+      } catch (e) {}
+    }
+  } catch (e) {}
+  return Java.use(cn);
+}
+rpc.exports.probe = function () {
+  var out = {};
+  Java.perform(function () {
+    var cs = Java.enumerateLoadedClassesSync();
+    out.count = cs.length;
+    out.matches = cs.filter(function (c) {
+      return /mobsec|metasec|ms\.bd|bytedance.*sec/i.test(c);
+    }).slice(0, 200);
+    ['ms.bd.o.k', 'com.bytedance.mobsec.metasec.ov.MS'].forEach(function (cn) {
+      try { Java.use(cn); out['load_' + cn] = 'ok'; }
+      catch (e) { out['load_' + cn] = String(e); }
+    });
+  });
+  return out;
+};
 function whenJava(fn) {
   // arm64-native path: frida attaches before ART initialises in the
   // spawned process — Java.perform throws 'Java API not available' /
@@ -87,7 +122,7 @@ function whenJava(fn) {
   // aggressively for its whole lifetime, alternating performNow.
   JV_TRIES++;
   try {
-    (JV_TRIES % 3 === 0 ? Java.performNow : Java.perform)(fn);
+    Java.perform(fn);
   } catch (e) {
     // surface the real failure mode early — silent retries hid whether
     // this is 'Java API not available' vs 'AttachCurrentThread -1'
@@ -110,7 +145,15 @@ whenJava(function () {
     var doomed = {};
     T.setName.implementation = function (n) {
       var r = this.setName(n);
-      if (n && BAD.test(n)) doomed[this.getId()] = 1;
+      if (n && BAD.test(n)) {
+        doomed[this.getId()] = 1;
+        try {
+          if (T.currentThread().getId() === this.getId()) {
+            send({ ev: 'hook', msg: 'java stopping thread ' + n });
+            this.stop();
+          }
+        } catch (e) {}
+      }
       return r;
     };
     T.start.implementation = function () {
@@ -124,6 +167,35 @@ whenJava(function () {
   } catch (e) {
     send({ ev: 'hook', msg: 'thread-suppress hook failed: ' + e });
   }
+
+  try {
+    var pexit = Module.findExportByName('libc.so', 'pthread_exit');
+    var exitF = new NativeFunction(pexit, 'void', ['pointer']);
+    function killNamedThread(n) {
+      if (n && /lynx-card/i.test(n)) {
+        send({ ev: 'hook', msg: 'native suppressed thread ' + n });
+        exitF(ptr(0));
+      }
+    }
+    ['pthread_setname_np', 'pthread_setname'].forEach(function (nm) {
+      var a = Module.findExportByName('libc.so', nm);
+      if (a === null) return;
+      Interceptor.attach(a, { onEnter: function (x) {
+        try { killNamedThread(x[1].readCString()); } catch (e) {}
+      }});
+    });
+    var prctlA = Module.findExportByName('libc.so', 'prctl');
+    if (prctlA !== null) {
+      Interceptor.attach(prctlA, { onEnter: function (x) {
+        try {
+          if (x[0].toInt32() === 15) killNamedThread(x[1].readCString());
+        } catch (e) {}
+      }});
+    }
+  } catch (e) {
+    send({ ev: 'hook', msg: 'native thread-exit hook failed: ' + e });
+  }
+
 
   // native file-op tap: under ndk translation the guest's ARM syscalls
   // route through host x86 bionic, so libc open/openat/read/write
@@ -167,6 +239,7 @@ whenJava(function () {
               } catch (e) {}
             }
             send(ev);
+            if (this.p.indexOf('metasec') >= 0 && !progDone) tryDump();
           } else if (fMap[fd] !== undefined) {
             delete fMap[fd];
           }
@@ -201,6 +274,8 @@ whenJava(function () {
           }
           send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
                  n: this.n, ret: r.toInt32(), head: h });
+          if (!progDone && fMap[this.f] !== undefined &&
+              fMap[this.f].indexOf('metasec') >= 0) tryDump();
         }
       });
     });
@@ -292,11 +367,37 @@ whenJava(function () {
             if (this.p === undefined) return;
             send({ ev: 'fio', op: 'mmap', path: this.p, addr: r.toString(), n: this.l,
                    head: _hx(r.readByteArray(Math.min(this.l, 96))) });
+            if (!progDone && this.p.indexOf('metasec') >= 0) tryDump();
           }
         });
       }
     } catch (e) {}
     send({ ev: 'hook', msg: 'fio tap installed' });
+    // lynx/zoin null-deref guard: translated callers jump straight into the
+    // memmove byte-copy tail (memmove_generic+0x263) with a bogus src in eax
+    // (observed eax=1). Redirect only bad sources to edx (dest) so normal
+    // callers keep exact semantics.
+    try {
+      var lc = Module.findBaseAddress('libc.so') || Process.getModuleByName('libc.so').base;
+      var tail = lc.add(0x56bd3);
+      // catch the lynx-card null-deref: bad src in eax -> read dest instead
+      Process.setExceptionHandler(function (d) {
+        try {
+          var pc = d.context.pc || d.context.eip; if (pc && pc.equals(tail)) {
+            var a = d.context.eax.toUInt32();
+            if (a < 0x10000) {
+              d.context.eax = d.context.edx;
+              send({ ev: 'hook', msg: 'lynxtail rescued eax=' + a });
+              return true;
+            }
+          }
+        } catch (e) {}
+        return false;
+      });
+      send({ ev: 'hook', msg: 'lynxtail handler installed @' + tail });
+    } catch (e) {
+      send({ ev: 'hook', msg: 'lynxtail fail ' + e });
+    }
   } catch (e) {
     send({ ev: 'hook', msg: 'fio tap failed: ' + e });
   }
@@ -305,7 +406,7 @@ whenJava(function () {
   // dying on a too-early attach
   function tryHook(tries) {
     try {
-      Java.use('ms.bd.o.k');
+      useAny('ms.bd.o.k');
     } catch (e) {
       if (tries > 0) {
         send({ ev: 'hook', msg: 'ms.bd.o.k not loaded yet, retry ' + tries });
@@ -322,7 +423,7 @@ whenJava(function () {
 
 function doHook() {
   Java.perform(function () {
-  var k = Java.use('ms.bd.o.k');
+  var k = useAny('ms.bd.o.k');
   var ovs = k.a.overloads;
   send({ ev: 'hook', msg: 'k.a overloads=' + ovs.length });
   ovs.forEach(function (ov, idx) {
@@ -333,6 +434,7 @@ function doHook() {
         args.push((a !== null && typeof a === 'object') ? desc(a) : a);
       }
       var t0 = Date.now();
+      if (!progDone) tryDump();
       var ret = ov.apply(this, arguments);
       // capture handle VALUES as decimal strings — frida GCs borrowed
       // jobjects ("Wrapper is disposed"), strings are immortal and
@@ -357,7 +459,7 @@ function doHook() {
 
   // also hook MS.b if the generated class is visible
   try {
-    var MS = Java.use('com.bytedance.mobsec.metasec.ov.MS');
+    var MS = useAny('com.bytedance.mobsec.metasec.ov.MS');
     MS.b.overloads.forEach(function (ov) {
       ov.implementation = function () {
         var args = [];
@@ -386,10 +488,151 @@ function doHook() {
   // natural traffic: a(0x4000002, 0, ctxHandle, '473824', null) -> Long signHandle
   //                  a(0x3000001, 0, signHandle, url, String[] hdrs) -> String[]
   var ctxHandle = null, signHandle = null, mintedHandle = null;
+  var inSignWindow = false;
+  var gbase = null;
+  // dumpprog: read the VM sign program directly. Guest VA space == host
+  // address space under libndk, so no code hook is needed. desc_a lives at
+  // module offset 0xeff90 -> field0 = program VA (live example 0xdbb7568 =
+  // device base + 0xff568). Dump the resolved program + module-adjacent
+  // rw- ranges so the whole program heap ships regardless of drift.
+  var progDone = false, segDumped = false, pdTries = 0, elfLogged = false,
+      pdSent = {};
+  function findBase() {
+    if (gbase !== null) return gbase;
+    try {
+      gbase = Module.findBaseAddress('libmetasec_ov.so');
+      if (gbase !== null) return gbase;
+    } catch (e) {}
+    // libndk maps the guest lib into anonymous memory with host-side
+    // permissions: scan every readable range's start for an ARM ET_DYN ELF
+    // whose first page names 'metasec'
+    var rs = [];
+    ['r--', 'r-x', 'rw-', 'rwx', '--x', '-w-'].forEach(function (p) {
+      try { rs = rs.concat(Process.enumerateRanges(p)); } catch (e) {}
+    });
+    // fast path first: file-backed 'metasec' range needs no memory reads —
+    // the full ELF scan below can outlive the crash window
+    for (var i = 0; i < rs.length; i++) {
+      var r = rs[i];
+      if (r.file && r.file.path && r.file.path.indexOf('metasec') >= 0 &&
+          r.base.and(0xfff).isNull()) {
+        try {
+          var h = new Uint8Array(r.base.readByteArray(0x40));
+          if (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c &&
+              h[3] === 0x46) { gbase = r.base; return gbase; }
+        } catch (e) {}
+      }
+    }
+    var elfSeen = 0, pathHits = 0;
+    for (var i = 0; i < rs.length; i++) {
+      var r = rs[i];
+      if (r.file && r.file.path && r.file.path.indexOf('metasec') >= 0) pathHits++;
+      if (r.size < 0x1000 || !r.base.and(0xfff).isNull()) continue;
+      try {
+        var h = new Uint8Array(r.base.readByteArray(0x40));
+        if (h[0] !== 0x7f || h[1] !== 0x45 || h[2] !== 0x4c || h[3] !== 0x46) continue;
+        elfSeen++;
+        if (h[18] !== 0x28 || h[16] !== 3) continue;
+        var u = new Uint8Array(r.base.readByteArray(0x8000)), found = false;
+        for (var j = 0; j + 8 < u.length; j++) {
+          if (u[j] === 0x6d && u[j+1] === 0x65 && u[j+2] === 0x74 &&
+              u[j+3] === 0x61 && u[j+4] === 0x73 && u[j+5] === 0x65 &&
+              u[j+6] === 0x63) { found = true; break; }
+        }
+        if (found) { gbase = r.base; break; }
+      } catch (e) {}
+    }
+    if (!elfLogged) {
+      send({ ev: 'progdump', item: { tag: 'ranges', n: rs.length,
+             elfs: elfSeen, metasecPath: pathHits } });
+    }
+    elfLogged = true;
+    return gbase;
+  }
+  function dumpProgNow(sink) {
+    var base = findBase();
+    if (base === null) return { error: 'no base' };
+    var out = [];
+    // desc_a array: module vaddr 0x133f90 (seg2, .data). Stored entries are
+    // base-relative VAs into the runtime program arena (file@0x132f90 holds
+    // 0xffb568 -> live pva = base + 0xffb568). Stream items: send each as it
+    // is produced so a mid-dump crash still yields partial data.
+    var rawEmit = (typeof sink === 'function')
+        ? sink : function (d) { out.push(d); };
+    var emit = function (d) {
+      var k = d.tag + '|' + (d.idx !== undefined ? d.idx : '') + '|' +
+              (d.va !== undefined ? d.va : '') + '|' + (d.err || '');
+      if (d.err) k += '|' + Math.floor(pdEvents / 25);  // errors retried
+      if (pdSent[k]) return;
+      pdSent[k] = 1;
+      rawEmit(d);
+    };
+    var da = base.add(0x133f90);
+    for (var e = 0; e < 16; e++) {
+      var pv = 0;
+      try { pv = da.add(4 * e).readU32(); } catch (ex) { break; }
+      emit({ tag: 'desc_a', idx: e, stored: '0x' + pv.toString(16) });
+    }
+    for (var e = 0; e < 16; e++) {
+      var pv = 0;
+      try { pv = da.add(4 * e).readU32(); } catch (ex) { break; }
+      if (pv === 0) continue;
+      var n = (e === 0) ? 0x10000 : 0x2000;
+      try {
+        var u0 = new Uint8Array(ptr(pv).readByteArray(0x400)), nz0 = 0;
+        for (var i = 0; i < u0.length; i++) if (u0[i]) nz0++;
+        if (nz0 === 0) { emit({ tag: 'progz', idx: e, va: '0x' + pv.toString(16) }); continue; }
+        var pb = ptr(pv).readByteArray(n);
+        var u = new Uint8Array(pb), hs = '', nz = 0;
+        for (var i = 0; i < u.length; i++) {
+          hs += ('0' + u[i].toString(16)).slice(-2);
+          if (u[i]) nz++;
+        }
+        emit({ tag: 'prog', idx: e, va: '0x' + pv.toString(16), hex: hs });
+        if (e === 0 && nz > 64) progDone = true;
+      } catch (ex) { emit({ tag: 'prog', idx: e, err: String(ex) }); }
+    }
+    if (!segDumped) {
+      segDumped = true;
+      var rws = Process.enumerateRanges('rw-');
+      for (var i = 0; i < rws.length; i++) {
+        var r = rws[i];
+        if (r.base.compare(base) < 0 || r.base.compare(base.add(0x400000)) > 0)
+          continue;
+        var n = Math.min(r.size, 0x40000);
+        try {
+          var u = new Uint8Array(r.base.readByteArray(n)), hs = '';
+          for (var j = 0; j < u.length; j++) hs += ('0' + u[j].toString(16)).slice(-2);
+          emit({ tag: 'seg', va: r.base.toString(), n: r.size, hex: hs });
+        } catch (e) {}
+      }
+    }
+    return { dump: out };
+  }
+  rpc.exports.dumpprog = function () {
+    try { return dumpProgNow(); } catch (e) { return { error: String(e) }; }
+  };
+  // event-driven retry: timers may never fire before the lynx crash, so every
+  // k.a call / metasec open re-attempts the dump until it lands
+  var pdEvents = 0;
+  function tryDump() {
+    if (progDone || pdEvents >= 400) return;
+    pdEvents++;
+    try {
+      dumpProgNow(function (d) {
+        send({ ev: 'progdump', item: d });
+      });
+      if (gbase === null && pdEvents <= 3)
+        send({ ev: 'progdump', item: { tag: 'res', res: { error: 'no base' } } });
+    } catch (e) {
+      if (pdEvents <= 3)
+        send({ ev: 'progdump', item: { tag: 'err', err: String(e) } });
+    }
+  }
   function callKA(op, handle, url, arg5, tried) {
     // frida won't coerce JS number -> primitive long; Method.invoke unboxes
     // a boxed java.lang.Long natively, so reflection is the reliable path.
-    var kk = Java.use('ms.bd.o.k');
+    var kk = useAny('ms.bd.o.k');
     var JInt = Java.use('java.lang.Integer');
     var JLong = Java.use('java.lang.Long');
     var m = kk.class.getDeclaredMethod('a', Java.array('java.lang.Class', [
@@ -442,10 +685,12 @@ function doHook() {
           attempts.push(hdrArr);
         } catch (e2) { tried.push('hdrarr:' + String(e2).slice(0, 50)); }
         var ret = null, lastErr = null;
+        inSignWindow = true;
         for (var i = 0; i < attempts.length; i++) {
           try { ret = callKA(0x3000001, hObj, url, attempts[i], tried); break; }
           catch (e) { lastErr = e; tried.push('s' + i + ':' + String(e).slice(0, 60)); }
         }
+        inSignWindow = false;
         if (ret === null) throw lastErr;
         var RA = Java.use('java.lang.reflect.Array');
         var n = RA.getLength(ret), out = [];
@@ -596,6 +841,7 @@ function doHook() {
       }
       if (base === null) { send({ ev: 'memdump', msg: 'guest lib not found' }); return; }
       send({ ev: 'memdump', msg: 'guest base=' + base });
+      gbase = base;
       // crypto tap: hook every fn the crypto descriptor points at +
       // the XTEA core — whichever path .msp decrypt rides, we catch
       // (key, input, mode, rounds) live.
@@ -677,6 +923,32 @@ function doHook() {
         } catch (e) {}
       });
       send({ ev: 'xgtap', msg: 'ticket installed' });
+      // interptap: the VM interpreter entry (ARM-mode, no |1). During the
+      // sign window, read desc_a (r2) -> desc_a[0] = program VA, and dump
+      // the program bytecode (it lives in metasec's runtime program heap,
+      // NOT in the file program store) so the cipher can be lifted offline.
+      var progdumped = {};
+      try {
+        Interceptor.attach(base.add(0x2b7e8), {
+          onEnter: function (x) {
+            try {
+              if (!inSignWindow) return;
+              var da = x[2];
+              if (da.isNull()) return;
+              var pv = r32(da);
+              if (!pv || progdumped[pv]) return;
+              progdumped[pv] = 1;
+              var u = new Uint8Array(ptr(pv.toString(16)).readByteArray(0x10000));
+              var hs = '';
+              for (var i = 0; i < u.length; i++)
+                hs += ('0' + u[i].toString(16)).slice(-2);
+              send({ ev: 'progdump', desc_a: da.toString(),
+                     pva: '0x' + pv.toString(16), hex: hs });
+            } catch (e) { send({ ev: 'progdump', msg: 'fail ' + e }); }
+          }
+        });
+        send({ ev: 'xgtap', msg: 'interptap installed' });
+      } catch (e) { send({ ev: 'xgtap', msg: 'interptap failed: ' + e }); }
       // PLT taps: hook the .so's own import stubs so caller lr gives the
       // exact libmetasec offset (guest bt is unusable under translation).
       // PLT stub layout: 0x13aac + reloc_index*0xc (verified by disasm).
@@ -981,6 +1253,14 @@ function doHook() {
       } catch (e) { /* keep polling */ }
     });
   }, 250);
+  // independent dump timer — backup only; the crash usually lands before any
+  // tick, so tryDump is really driven by k.a/fio events
+  var pdt = setInterval(function () {
+    if (progDone || pdTries > 60) { clearInterval(pdt); return; }
+    pdTries++;
+    tryDump();
+  }, 150);
   send({ ev: 'hook', msg: 'oracle ready' });
+  tryDump();
   });
 }

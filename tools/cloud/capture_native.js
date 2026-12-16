@@ -846,23 +846,36 @@ function installMetaTaps(base) {
   // interptap: the VM interpreter entry 0x2b7e8 (ARM mode, no |1).
   // Signature: blx r4(ctx, in[], desc_a, desc_b); in[] = trampoline C-args
   // (the sign request block), desc contents decode to program VAs.
+  // interptap: the interpreter entry 0x2b7e8 is ARM-mode and can't be
+  // patched on the translated backend — hook the 46 Thumb `blx 0x2b7e8`
+  // call SITES instead; at each site r0=ctx r1=&in[] r2=desc_a r3=desc_b,
+  // and the site offset itself identifies the VM program (hostcalls map).
   var interptapN = 0, interpSeen = {};
-  try {
-    Interceptor.attach(base.add(0x2b7e8), {
-      onEnter: function (a) {
-        // once per unique desc_a — bounded (~40 programs); INSIGN hits
-        // additionally get the full in[] dump below.
-        var descKey;
-        try { descKey = a[2].readU32().toString(16); } catch (e) { return; }
-        if (!interpSeen[descKey]) {
-          interpSeen[descKey] = 1;
-          send({ ev: 'interptap', desc: descKey, op: ORACLE.cOp,
-                 sign: INSIGN > 0, r2: a[2] + '', r3: a[3] + '' });
-        }
-        if (INSIGN <= 0 || interptapN >= 24) return;
-        interptapN++;
-        var ev = { ev: 'interptap', n: interptapN,
-          r0: a[0] + '', r1: a[1] + '', r2: a[2] + '', r3: a[3] + '' };
+  var BLX_SITES = [0x29c12,0x35cee,0x4688e,0x46984,0x46a94,0x4dee2,0x4dfce,
+    0x4e0a0,0x4e454,0x5a18e,0x5a28e,0x5b72c,0x5baa6,0x5de6e,0x5ded2,
+    0x5e29a,0x5e972,0x617f6,0x61904,0x70d86,0x70e2c,0x70e96,0x70f04,
+    0x70fe0,0x74cb2,0x75a92,0x78832,0x78898,0x78902,0x78968,0x80e6a,
+    0x80ece,0x8c022,0x8c738,0xae304,0xae428,0xb6574,0xb65e0,0xb72a8,
+    0xc1d28,0xcd2f4,0xd416a,0xd5aa6,0xd5b0e,0xd5ba2,0xd67ec];
+  BLX_SITES.forEach(function (site) {
+    try {
+      Interceptor.attach(base.add(site | 1), {
+        onEnter: function (x) {
+          if (!interpSeen[site]) {
+            interpSeen[site] = 1;
+            send({ ev: 'interptap', site: '0x' + site.toString(16),
+                   op: ORACLE.cOp, sign: INSIGN > 0,
+                   r0: this.context.r0 + '', r1: this.context.r1 + '',
+                   r2: this.context.r2 + '', r3: this.context.r3 + '' });
+          }
+          if (INSIGN <= 0 || interptapN >= 24) return;
+          interptapN++;
+          var ev = { ev: 'interptap', n: interptapN,
+                     site: '0x' + site.toString(16),
+                     r0: this.context.r0 + '', r1: this.context.r1 + '',
+                     r2: this.context.r2 + '', r3: this.context.r3 + '' };
+          var a = [this.context.r0, this.context.r1,
+                   this.context.r2, this.context.r3];
         try {
           var inA = [];
           for (var i = 0; i < 8; i++) inA.push(a[1].add(i * 4).readU32());
@@ -884,8 +897,9 @@ function installMetaTaps(base) {
         send(ev);
       }
     });
-    send({ ev: 'interptap', msg: 'installed' });
-  } catch (e) { send({ ev: 'interptap', msg: 'failed: ' + e }); }
+    } catch (e) {}
+  });
+  send({ ev: 'interptap', msg: 'installed ' + BLX_SITES.length });
 
   send({ ev: 'vmtap', msg: 'installed ' + VMOPS.length });
   setInterval(function () {
