@@ -35,7 +35,6 @@ on:
         description: 'signup-probe: comma list of send_code types'
         default: '4,1,6,30'
         required: false
-        required: false
 
 jobs:
   capture:
