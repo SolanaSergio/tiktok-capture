@@ -74,7 +74,7 @@ jobs:
       - name: wipe app data
         if: inputs.wipe == true
         run: |
-          PKG=$(adb shell pm list packages | grep -i musically | head -1 | sed 's/package://')
+          PKG=com.ss.android.ugc.tiktok.pro
           echo "wiping $PKG"
           adb shell pm clear "$PKG" || true
           adb shell rm -rf /data/data/"$PKG"/.msdata 2>/dev/null || true

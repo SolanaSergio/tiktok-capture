@@ -23,6 +23,11 @@ on:
         default: false
         type: boolean
         required: false
+      wipe:
+        description: 'pm clear the app before capture (fresh-boot capture)'
+        default: false
+        type: boolean
+        required: false
 
 jobs:
   capture:
@@ -55,6 +60,14 @@ jobs:
         env:
           TRANSLATOR: ${{ inputs.backend == 'redroid-arm' && 'none' || inputs.translator }}
         run: bash tools/cloud/provision_device.sh
+
+      - name: wipe app data
+        if: (inputs.backend == 'redroid' || inputs.backend == 'redroid-arm') && inputs.wipe == true
+        run: |
+          PKG=com.ss.android.ugc.tiktok.pro
+          echo "wiping $PKG"
+          adb shell pm clear "$PKG" || true
+          adb shell rm -rf /data/data/"$PKG"/.msdata 2>/dev/null || true
 
       - name: capture signing calls (redroid)
         if: inputs.backend == 'redroid' || inputs.backend == 'redroid-arm'
