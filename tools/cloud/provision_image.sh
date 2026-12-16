@@ -27,6 +27,21 @@ if ! lsmod | grep -q binder_linux; then
 fi
 $SUDO mkdir -p /dev/binderfs
 $SUDO mount -t binder binder /dev/binderfs 2>/dev/null || true
+if [ ! -e /dev/binder ] && [ -e /dev/binderfs/binder-control ] && [ ! -e /dev/binderfs/binder ]; then
+  $SUDO python3 - <<'PY' || true
+import fcntl, os, struct
+BINDER_CTL_ADD = (3 << 30) | (ord('b') << 8) | 1 | (264 << 16)
+fd = os.open('/dev/binderfs/binder-control', os.O_RDONLY)
+for name in (b'binder', b'hwbinder', b'vndbinder'):
+    buf = bytearray(264)
+    buf[:len(name)] = name
+    try:
+        fcntl.ioctl(fd, BINDER_CTL_ADD, buf, True)
+    except OSError:
+        pass
+os.close(fd)
+PY
+fi
 ls /dev/binder* /dev/binderfs/ 2>/dev/null || echo "!! binder device missing"
 
 echo "== [3/7] redroid image =="

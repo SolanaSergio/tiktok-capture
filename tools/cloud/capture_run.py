@@ -9,6 +9,11 @@ import frida, json, sys, time, subprocess, os, threading
 PKG = 'com.ss.android.ugc.tiktok.pro'
 OUT = 'capture.jsonl'
 DURATION = int(sys.argv[1]) if len(sys.argv) > 1 else 480
+NATURAL_ONLY = os.environ.get('NATURAL_ONLY') == '1'
+NATURAL_WAIT = float(os.environ.get('NATURAL_WAIT', '60'))
+ORACLE_DELAY = float(os.environ.get('ORACLE_DELAY', '0'))
+SPAWN_ONLY = os.environ.get('SPAWN_ONLY') == '1'
+NO_NATIVE = os.environ.get('NO_NATIVE') == '1'
 CONTAINER = 'redroid'
 DC_MODE = os.environ.get('DC', 'docker')
 
@@ -138,23 +143,26 @@ def main():
     # by zoin post-install; killing it guarantees the lynx null-deref crash
     comp = resolve_launcher(PKG)
     print(f'[+] launcher component: {comp}', flush=True)
-    headless = launch_headless()
-    if headless:
-        print('[+] headless boot succeeded (no UI)', flush=True)
-    else:
-        if comp:
-            dc(f'am start -n {comp}')
+    headless = False
+    pid = None
+    if not SPAWN_ONLY:
+        headless = launch_headless()
+        if headless:
+            print('[+] headless boot succeeded (no UI)', flush=True)
         else:
-            dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
-    print('[+] app launched, waiting for process...', flush=True)
-    pid = wait_pid(PKG)
-    if not pid:
-        print('[!] app never showed a process — diagnostics:', flush=True)
-        print(dc('am start -n ' + (comp or PKG) + ' 2>&1 | head -10'), flush=True)
-        print(dc('logcat -d -b crash -t 200 | tail -60', cap=90), flush=True)
-        print(dc('logcat -d -t 1200 | grep -iE "ActivityManager|Start proc|zygote|houdini|native.bridge|tiktok|aweme|linker|dlopen|SIG|Fatal" | tail -80',
-                 cap=90), flush=True)
-        sys.exit(1)
+            if comp:
+                dc(f'am start -n {comp}')
+            else:
+                dc(f'monkey -p {PKG} -c android.intent.category.LAUNCHER 1')
+        print('[+] app launched, waiting for process...', flush=True)
+        pid = wait_pid(PKG)
+        if not pid:
+            print('[!] app never showed a process — diagnostics:', flush=True)
+            print(dc('am start -n ' + (comp or PKG) + ' 2>&1 | head -10'), flush=True)
+            print(dc('logcat -d -b crash -t 200 | tail -60', cap=90), flush=True)
+            print(dc('logcat -d -t 1200 | grep -iE "ActivityManager|Start proc|zygote|houdini|native.bridge|tiktok|aweme|linker|dlopen|SIG|Fatal" | tail -80',
+                     cap=90), flush=True)
+            sys.exit(1)
     mgr = frida.get_device_manager()
     devs = []
     for port in ('127.0.0.1:27042', '127.0.0.1:27043'):  # x86 then x86_64 server
@@ -176,11 +184,14 @@ def main():
     def run_cycle(cycle):
         sess = None
         spawned_dev = None
-        if not headless and not spawn_dead[0]:
+        if not spawn_dead[0]:
             dc(f'am force-stop {PKG}')
             for dev in devs:
                 try:
-                    pid = dev.spawn([PKG])
+                    ok, r = run_with_timeout(lambda: dev.spawn([PKG]), 25)
+                    if not ok:
+                        raise RuntimeError('spawn timeout/fail: %s' % r)
+                    pid = r
                     exe = dc(f'readlink /proc/{pid}/exe')
                     print(f'   spawned pid {pid} exe={exe}', flush=True)
                     if 'app_process64' in exe:
@@ -243,7 +254,7 @@ def main():
         if sess is None:
             print('[!] attach failed — what frida sees:', flush=True)
             try:
-                for p in dev.enumerate_processes():
+                for p in devs[0].enumerate_processes():
                     print(f'   proc {p.pid} {p.name}', flush=True)
             except Exception as e:
                 print('   enumerate failed:', e, flush=True)
@@ -253,14 +264,21 @@ def main():
             if cycle == 1:
                 sys.exit(1)
             return
-        script = sess.create_script(open('capture_signs.js').read())
+        js = open('capture_signs.js').read()
+        sdi = os.environ.get('SDI_INJECT')
+        if sdi:
+            # first occurrence only — the second is the guard literal and
+            # replacing it makes the guard self-trigger (SDI_INJECT -> null)
+            js = js.replace('__SDI_INJECT__', sdi, 1)
+        script = sess.create_script(js)
         live_scripts.append(script)
         nat = None
-        try:
-            nat = sess.create_script(open('capture_native.js').read())
-            live_scripts.append(nat)
-        except Exception as e:
-            print(f'   native script create failed: {e}', flush=True)
+        if not NO_NATIVE:
+            try:
+                nat = sess.create_script(open('capture_native.js').read())
+                live_scripts.append(nat)
+            except Exception as e:
+                print(f'   native script create failed: {e}', flush=True)
 
         oracle_ready = [False]
         ka_seen = [0]
@@ -354,6 +372,17 @@ def main():
             return
         print(f'[+] capturing (cycle {cycle})', flush=True)
 
+        if NATURAL_ONLY:
+            t_n = time.time()
+            while (time.time() - t_n < NATURAL_WAIT
+                   and not getattr(sess, 'is_detached', False)):
+                time.sleep(1)
+        elif ORACLE_DELAY:
+            t_d = time.time()
+            while (time.time() - t_d < ORACLE_DELAY
+                   and not getattr(sess, 'is_detached', False)):
+                time.sleep(1)
+
         # on-demand oracle probes — controlled matrix with fresh _rticket:
         #  A1/A2 same input ~0.5s apart -> isolates time-dependent bytes
         #  B1 different query           -> isolates URL contribution
@@ -377,6 +406,8 @@ def main():
             (f'c{cycle}D1', base + rt(), ua),
             (f'c{cycle}D2', base + rt(), ua),
         ]
+        if NATURAL_ONLY:
+            probes = []
         t0 = time.time()
         w0 = time.time()
         while not oracle_ready[0] and time.time() - w0 < 10:
@@ -454,7 +485,39 @@ def main():
         # stack-trace attestation) + neighbors directly through the oracle.
         # Java-bridge-only (script.exports.callk) — skipped when the bridge
         # is dead (redroid-arm).
-        if oracle_ready[0]:
+        if oracle_ready[0] and not NATURAL_ONLY:
+            # TicketGuard probe FIRST — the spawned app lives only ~10-12s
+            # and each timed-out probe burns that window.
+            box = {}
+            def _tgcall():
+                try:
+                    box['res'] = script.exports.tgprobe()
+                except Exception as e:
+                    box['exc'] = e
+            t = threading.Thread(target=_tgcall, daemon=True)
+            t.start()
+            t.join(20)
+            res = box.get('res', {'error': 'timeout' if t.is_alive()
+                                  else str(box.get('exc'))[:120]})
+            line = json.dumps({'ev': 'tgprobe', 'res': res})
+            print(line[:2000], flush=True)
+            f.write(line + '\n')
+            # stage-2: content builders (may block) — only if stage-1 worked
+            if isinstance(res, dict) and res.get('svc') == 'ok':
+                box = {}
+                def _tg2():
+                    try:
+                        box['res'] = script.exports.tgcontent()
+                    except Exception as e:
+                        box['exc'] = e
+                t = threading.Thread(target=_tg2, daemon=True)
+                t.start()
+                t.join(25)
+                res2 = box.get('res', {'error': 'timeout' if t.is_alive()
+                                       else str(box.get('exc'))[:120]})
+                line = json.dumps({'ev': 'tgcontent', 'res': res2})
+                print(line[:2000], flush=True)
+                f.write(line + '\n')
             for op, sarg in ((0x5000001, 'sdi_v2'), (0x5000001, 'probe'),
                              (0x5000002, 'sdi_v2'), (0x5000003, 'sdi_v2')):
                 if getattr(sess, 'is_detached', False):
@@ -504,7 +567,7 @@ def main():
             ('msf3', 'lXEkr3+ZuDs='),
         ]
         handles = sorted(dec_handles)[:24]
-        if handles:
+        if handles and not NATURAL_ONLY:
             for tag, b64c in MSP_BLOBS:
                 for h in handles:
                     if getattr(sess, 'is_detached', False):
@@ -543,7 +606,7 @@ def main():
                          (0x4000003, 'sdi_v2'), (0x4000004, 'sdi_v2'),
                          # 0x2000005/6/a BLOCK natively (thread ops) — a
                          # wedged callk hangs every later export call
-                         ) if oracle_ready[0] else ()):
+                         ) if oracle_ready[0] and not NATURAL_ONLY else ()):
             if getattr(sess, 'is_detached', False):
                 break
             box = {}
@@ -570,7 +633,8 @@ def main():
         # re-run family hooks — facade classes load lazily; by probe time
         # more are loaded than at attach. THREADED: a synchronous RPC into
         # a wedged app hangs run_cycle forever (run14 lost get_probe to it).
-        if not getattr(sess, 'is_detached', False) and oracle_ready[0]:
+        if (not getattr(sess, 'is_detached', False) and oracle_ready[0]
+                and not NATURAL_ONLY):
             box = {}
             def _hcall():
                 try:
@@ -589,7 +653,8 @@ def main():
         # and grows the dictionary for handles not yet naturally invoked.
         # LAST: bogus handles crash the guest process.
         import base64 as _b64
-        for hstr, b64c in (DEC_SWEEP[:12] if oracle_ready[0] else []):
+        for hstr, b64c in (DEC_SWEEP[:12]
+                           if oracle_ready[0] and not NATURAL_ONLY else []):
             if getattr(sess, 'is_detached', False):
                 break
             box = {}
@@ -611,7 +676,8 @@ def main():
 
         # hold teardown until the guest-memory dump lands (ctx bucket is
         # sent first; only the early cycles need the full dump)
-        if cycle <= 2 and not getattr(sess, 'is_detached', False):
+        if (cycle <= 2 and not NATURAL_ONLY
+                and not getattr(sess, 'is_detached', False)):
             w = time.time()
             while not memdump_done[0] and time.time() - w < 25:
                 if getattr(sess, 'is_detached', False):

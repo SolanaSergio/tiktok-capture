@@ -7,6 +7,7 @@
 # properties (build.prop edits lose to cmdline args anyway).
 set -euo pipefail
 cd "$(dirname "$0")"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo
 TRANSLATOR=${TRANSLATOR:-libndk}
 if [ "$TRANSLATOR" = none ]; then
   # arm64 host — native execution, no bridge
@@ -40,8 +41,21 @@ CONTAINER=redroid
 # 17.x frida-server crashes on redroid (helper start_vm assert); 16.5.6
 # attaches fine everywhere — keep it, solve Java timing in the agent.
 FRIDA_VER=${FRIDA_VER:-16.5.6}
-DATA=${PWD}/rddata
+# /data MUST live on a real local filesystem (tmpfs/ext4). The teamspace
+# 'lightning' network fs breaks SQLite (SQLITE_CANTOPEN) and installd dir
+# creation -> system_server crash-loops and boot never completes.
+DATA=${DATA:-/tmp/redroid-data}
 PKG=com.ss.android.ugc.tiktok.pro
+BINDER_ARGS=()
+if [ -e /dev/binderfs/binder ]; then
+  BINDER_ARGS+=(--device /dev/binderfs/binder:/dev/binder
+                --device /dev/binderfs/hwbinder:/dev/hwbinder
+                --device /dev/binderfs/vndbinder:/dev/vndbinder)
+elif [ -e /dev/binder ]; then
+  BINDER_ARGS+=(--device /dev/binder:/dev/binder)
+  [ -e /dev/hwbinder ] && BINDER_ARGS+=(--device /dev/hwbinder:/dev/hwbinder)
+  [ -e /dev/vndbinder ] && BINDER_ARGS+=(--device /dev/vndbinder:/dev/vndbinder)
+fi
 
 dc() {  # docker-exec into the android container; whole cmdline runs under sh
   timeout "${DC_TIMEOUT:-60}" docker exec -e PATH=/system/bin:/system/xbin \
@@ -50,8 +64,9 @@ dc() {  # docker-exec into the android container; whole cmdline runs under sh
 
 echo "== [5/7] start redroid =="
 docker rm -f "$CONTAINER" 2>/dev/null || true
-rm -rf "$DATA"; mkdir -p "$DATA"   # fresh boot — stale /data kept the failed state
+rm -rf "$DATA" 2>/dev/null || $SUDO rm -rf "$DATA"; mkdir -p "$DATA"   # fresh boot — stale /data kept the failed state
 docker run -d --name "$CONTAINER" --privileged \
+  "${BINDER_ARGS[@]}" \
   -v "$DATA":/data -p 5555:5555 -p 27042:27042 -p 27043:27043 \
   "$NDK_IMG" \
   "${ABI_ARGS[@]}" \
@@ -62,6 +77,10 @@ docker run -d --name "$CONTAINER" --privileged \
 
 echo "   waiting for boot (docker exec getprop)..."
 for i in $(seq 1 80); do
+  # binderfs mounts at /dev/binderfs with dynamic minors; /dev/binder et al
+  # must be symlinks to it (static --device nodes get wrong minors -> ENXIO,
+  # or land 0600 -> EACCES; both abort servicemanager/zygote).
+  dc "ln -sf /dev/binderfs/binder /dev/binder; ln -sf /dev/binderfs/hwbinder /dev/hwbinder; ln -sf /dev/binderfs/vndbinder /dev/vndbinder; chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder 2>/dev/null" >/dev/null 2>&1
   dc getprop sys.boot_completed | grep -q 1 && { echo "   booted after ~$((i*8))s"; break; }
   sleep 8
 done

@@ -27,6 +27,14 @@ on:
         description: 'pm clear the app before capture (fresh-boot capture)'
         default: false
         type: boolean
+      mode:
+        description: 'capture = sign-call capture; signup-probe = drive app SDK send_code'
+        default: 'capture'
+        required: false
+      probe_types:
+        description: 'signup-probe: comma list of send_code types'
+        default: '4,1,6,30'
+        required: false
         required: false
 
 jobs:
@@ -70,12 +78,20 @@ jobs:
           adb shell rm -rf /data/data/"$PKG"/.msdata 2>/dev/null || true
 
       - name: capture signing calls (redroid)
-        if: inputs.backend == 'redroid' || inputs.backend == 'redroid-arm'
+        if: (inputs.backend == 'redroid' || inputs.backend == 'redroid-arm') && inputs.mode == 'capture'
         run: |
           cd tools/cloud
           rm -f capture.jsonl
           timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) python3 capture_run.py "${{ inputs.duration }}" || true
           wc -l capture.jsonl || true
+
+      - name: signup probe (redroid)
+        if: (inputs.backend == 'redroid' || inputs.backend == 'redroid-arm') && inputs.mode == 'signup-probe'
+        run: |
+          cd tools/cloud
+          rm -f signup_probe.jsonl
+          timeout --signal=KILL $(( ${{ inputs.duration }} + 420 )) python3 signup_probe.py "" "${{ inputs.probe_types }}" || true
+          wc -l signup_probe.jsonl || true
 
       - name: analyze capture (summary)
         if: inputs.backend == 'redroid' || inputs.backend == 'redroid-arm'
@@ -119,6 +135,14 @@ jobs:
         with:
           name: capture-jsonl
           path: tools/cloud/capture.jsonl
+          if-no-files-found: warn
+
+      - name: upload signup-probe artifact
+        if: inputs.mode == 'signup-probe'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signup-probe-jsonl
+          path: tools/cloud/signup_probe.jsonl
           if-no-files-found: warn
 
       - name: upload capture summary

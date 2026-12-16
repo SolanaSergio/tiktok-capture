@@ -239,7 +239,6 @@ whenJava(function () {
               } catch (e) {}
             }
             send(ev);
-            if (this.p.indexOf('metasec') >= 0 && !progDone) tryDump();
           } else if (fMap[fd] !== undefined) {
             delete fMap[fd];
           }
@@ -274,8 +273,6 @@ whenJava(function () {
           }
           send({ ev: 'fio', op: nm, path: fMap[this.f], fd: this.f,
                  n: this.n, ret: r.toInt32(), head: h });
-          if (!progDone && fMap[this.f] !== undefined &&
-              fMap[this.f].indexOf('metasec') >= 0) tryDump();
         }
       });
     });
@@ -367,7 +364,6 @@ whenJava(function () {
             if (this.p === undefined) return;
             send({ ev: 'fio', op: 'mmap', path: this.p, addr: r.toString(), n: this.l,
                    head: _hx(r.readByteArray(Math.min(this.l, 96))) });
-            if (!progDone && this.p.indexOf('metasec') >= 0) tryDump();
           }
         });
       }
@@ -434,7 +430,6 @@ function doHook() {
         args.push((a !== null && typeof a === 'object') ? desc(a) : a);
       }
       var t0 = Date.now();
-      if (!progDone) tryDump();
       var ret = ov.apply(this, arguments);
       // capture handle VALUES as decimal strings — frida GCs borrowed
       // jobjects ("Wrapper is disposed"), strings are immortal and
@@ -460,6 +455,12 @@ function doHook() {
   // also hook MS.b if the generated class is visible
   try {
     var MS = useAny('com.bytedance.mobsec.metasec.ov.MS');
+    // SDI_INJECT: return a synthetic sec_device_id for the `*-sdi` keva get
+    // (0x1000022). The real get returns null on emulator because zti/dsign
+    // attestation fails; injecting proves whether the native sign path then
+    // populates Argus field16 and reveals the expected value format.
+    var SDI_INJECT = '__SDI_INJECT__';
+    if (SDI_INJECT.indexOf('__SDI_INJECT__') !== -1) SDI_INJECT = null;
     MS.b.overloads.forEach(function (ov) {
       ov.implementation = function () {
         var args = [];
@@ -469,6 +470,15 @@ function doHook() {
         }
         var ret = ov.apply(this, arguments);
         var ev = { ev: 'msb', ts: Date.now(), args: args, ret: desc(ret) };
+        if (SDI_INJECT && arguments[0] === 16777250) {
+          var tag = (arguments[4] !== null && typeof arguments[4] === 'object')
+            ? String(arguments[4]) : String(arguments[4]);
+          if (/-sdi$/.test(tag)) {
+            ev.sdi_inject = SDI_INJECT;
+            ret = SDI_INJECT;
+            ev.ret = desc(ret);
+          }
+        }
         if (arguments[0] === 0x10003 || arguments[0] === 65539) {
           try {
             ev.bt = Thread.backtrace(this.context, Backtracer.FUZZY)
@@ -483,6 +493,110 @@ function doHook() {
   } catch (e) {
     send({ ev: 'hook', msg: 'MS.b not loadable: ' + e });
   }
+
+  // ---- TicketGuard/zti trace: find where the sdi/dsign flow fails ----
+  try {
+    var TG = useAny('com.bytedance.android.sdk.ticketguard.TicketGuardService');
+    ['getConsumerRequestContent', 'getProviderContent', 'handleConsumerResponse',
+     'handleProviderResponse', 'reeSign', 'getBase64ReePub', 'peekBase64ReePub',
+     'tryInit', 'getInitResult'].forEach(function (mn) {
+      try {
+        TG[mn].overloads.forEach(function (ov) {
+          ov.implementation = function () {
+            var t0 = Date.now(), res = null, err = null;
+            try { res = ov.apply(this, arguments); }
+            catch (e) { err = String(e); }
+            var out = { ev: 'tg', ts: t0, m: mn, res: desc(res), err: err };
+            try {
+              if (res !== null && typeof res === 'object') {
+                ['requestContent', 'requestSign', 'tsSign', 'ticket',
+                 'type'].forEach(function (f) {
+                  try { var v = res[f].value; if (v) out[f] = String(v).slice(0, 120); } catch (e0) {}
+                });
+              }
+            } catch (e2) {}
+            send(out);
+            if (err) throw err;
+            return res;
+          };
+        });
+      } catch (e1) {}
+    });
+    send({ ev: 'hook', msg: 'ticketguard hooked' });
+  } catch (e) {
+    send({ ev: 'hook', msg: 'ticketguard hook fail: ' + e });
+  }
+  try {
+    var BD = useAny('com.bytedance.bdinstall.BDDeviceTokenInterceptor');
+    BD.intercept.overloads.forEach(function (ov) {
+      ov.implementation = function () {
+        var t0 = Date.now(), res = null, err = null;
+        try { res = ov.apply(this, arguments); }
+        catch (e) { err = String(e); }
+        send({ ev: 'tg', ts: t0, m: 'BD.intercept', res: desc(res), err: err });
+        if (err) throw err;
+        return res;
+      };
+    });
+    send({ ev: 'hook', msg: 'bdinterceptor hooked' });
+  } catch (e) {
+    send({ ev: 'hook', msg: 'bdinterceptor hook fail: ' + e });
+  }
+
+  // direct probe of the TicketGuard service — answers whether the REE key /
+  // reeSign path is functional on this device without waiting for the
+  // natural dsign attempt (which never fires if REE init already failed)
+  rpc.exports.tgprobe = function () {
+    var out = {};
+    Java.perform(function () {
+      try {
+        var FW = useAny('com.bytedance.android.sdk.ticketguard.TicketGuardFramework');
+        var svc = FW.INSTANCE.value.getService();
+        out.svc = svc === null ? 'null' : 'ok';
+        if (svc !== null) {
+          try { out.init = String(svc.getInitResult('dsign')); } catch (e) { out.init = 'ERR ' + e; }
+          try { out.reepub = svc.getBase64ReePub(); } catch (e) { out.reepub = 'ERR ' + e; }
+          try { out.reesign = svc.reeSign('AAAAAAAAAAAAAAAAAAAAAA==', 'dGVzdA=='); } catch (e) { out.reesign = 'ERR ' + e; }
+        }
+      } catch (e) { out.err = String(e); }
+    });
+    return out;
+  };
+  // second stage — content builders (can block on network; called separately
+  // so the fast probe always lands inside the ~10s spawn window)
+  rpc.exports.tgcontent = function () {
+    var out = {};
+    Java.perform(function () {
+      try {
+        var FW = useAny('com.bytedance.android.sdk.ticketguard.TicketGuardFramework');
+        var svc = FW.INSTANCE.value.getService();
+        if (svc === null) { out.err = 'no svc'; return; }
+        try {
+          var PRP = useAny('com.bytedance.android.sdk.ticketguard.ProviderRequestParam');
+          var p = PRP.$new('/service/2/dsign/', 'dGVzdA==');
+          var pc = svc.getProviderContent(p);
+          out.provider = desc(pc);
+          if (pc !== null) {
+            try {
+              var fs = pc.getClass().getDeclaredFields();
+              out.pfields = [];
+              for (var fi = 0; fi < fs.length; fi++) {
+                fs[fi].setAccessible(true);
+                var v = fs[fi].get(pc);
+                out.pfields.push(fs[fi].getName() + '=' + desc(v));
+              }
+            } catch (e3) { out.pfields = 'ERR ' + e3; }
+          }
+        } catch (e) { out.provider = 'ERR ' + e; }
+        try {
+          var CAM = useAny('X.0BAM');
+          var c = CAM.$new('a', 'b', 'c', false, false);
+          out.consumer = desc(svc.getConsumerRequestContent(c));
+        } catch (e) { out.consumer = 'ERR ' + e; }
+      } catch (e) { out.err = String(e); }
+    });
+    return out;
+  };
 
   // ---- signing oracle: replay live handle + call k.a(0x3000001) on demand ----
   // natural traffic: a(0x4000002, 0, ctxHandle, '473824', null) -> Long signHandle
@@ -660,11 +774,16 @@ function doHook() {
     Java.perform(function () {
       try {
         var hObj = signHandle || mintedHandle;
-        if (hObj === null && ctxHandle !== null) {
-          try {
-            var mr = callKA(0x4000002, ctxHandle, '473824', null, tried);
-            if (mr !== null) { hObj = String(mr); mintedHandle = hObj; }
-          } catch (e) { tried.push('mint:' + String(e).slice(0, 60)); }
+        if (hObj === null) {
+          var cands = [];
+          if (ctxHandle !== null) cands.push(ctxHandle);
+          if (cands.indexOf('0') < 0) cands.push('0');
+          for (var ci = 0; ci < cands.length && hObj === null; ci++) {
+            try {
+              var mr = callKA(0x4000002, cands[ci], '473824', null, tried);
+              if (mr !== null) { hObj = String(mr); mintedHandle = hObj; }
+            } catch (e) { tried.push('mint' + ci + ':' + String(e).slice(0, 60)); }
+          }
         }
         if (hObj === null) { err = 'no handle yet [' + tried.join('|') + ']'; return; }
         // arg5 MUST be a real array — native calls GetArrayLength(arg5)
@@ -1253,14 +1372,6 @@ function doHook() {
       } catch (e) { /* keep polling */ }
     });
   }, 250);
-  // independent dump timer — backup only; the crash usually lands before any
-  // tick, so tryDump is really driven by k.a/fio events
-  var pdt = setInterval(function () {
-    if (progDone || pdTries > 60) { clearInterval(pdt); return; }
-    pdTries++;
-    tryDump();
-  }, 150);
   send({ ev: 'hook', msg: 'oracle ready' });
-  tryDump();
   });
 }
