@@ -133,6 +133,252 @@ function whenJava(fn) {
   }
 }
 
+// ---- eager npth/pty taps (no Java needed) --------------------------------
+// libnpth_dl.so is DT_NEEDED of libmetasec_ov.so: it maps as soon as the
+// linker loads metasec, before any engine work. Poll for it at script load
+// (spawn-attached agents land before metasec init finishes), then hook the
+// package linker fns and watch the pty_* BSS slots for the hidden module.
+var __npthArmed = false, __ptyArmed = false;
+function __h6(b) {
+  if (b === null) return null;
+  var u = new Uint8Array(b), s = '';
+  for (var i = 0; i < u.length; i++) s += ('0' + u[i].toString(16)).slice(-2);
+  return s;
+}
+function __npthInstall(npthBase) {
+  if (__npthArmed) return;
+  __npthArmed = true;
+  send({ ev: 'npth', msg: 'libnpth_dl base=' + npthBase });
+  // export VAs from libnpth_dl.so .dynsym (findExportByName can't see
+  // guest-ARM modules under translation)
+  var NPTH_VA = { npth_dlopen: 0x1634, npth_dlsym: 0x1b1c,
+                  npth_dlrel_plt_got: 0x1b24, npth_dlclose: 0x1e20,
+                  npth_dlopen_force: 0x1e78, npth_dlsym_force: 0x1e80,
+                  npth_dllzma_decompress: 0x2058, npth_dliterater: 0x1864 };
+  Object.keys(NPTH_VA).forEach(function (nm) {
+    var installed = false;
+    [NPTH_VA[nm], NPTH_VA[nm] | 1].forEach(function (va) {
+      if (installed) return;
+      var ea = npthBase.add(va);
+      try {
+      Interceptor.attach(ea, {
+        onEnter: function (x) {
+          var ev = { ev: 'npth', fn: nm,
+                     a: [x[0].toString(), x[1].toString(),
+                         x[2].toString(), x[3].toString()] };
+          try { ev.str = x[0].readCString(); } catch (e) {}
+          try { ev.head = __h6(x[0].readByteArray(32)); } catch (e) {}
+          send(ev);
+        },
+        onLeave: function (r) {
+          send({ ev: 'npth', fn: nm + '-ret', ret: r.toString() });
+        }
+      });
+      send({ ev: 'npth', msg: 'hooked ' + nm + ' @' + ea });
+      installed = true;
+      } catch (e) {}
+    });
+    if (!installed) send({ ev: 'npth', msg: nm + ' hook failed' });
+  });
+}
+function __ptyInstall(mb) {
+  if (__ptyArmed) return;
+  __ptyArmed = true;
+  send({ ev: 'pty', msg: 'watching slots @' + mb.add(0x140bf0) });
+  setInterval(function () {
+    try {
+      var u = new Uint8Array(mb.add(0x140bf0).readByteArray(0x98));
+      var vals = [], any = false;
+      for (var i = 0; i < 38; i++) {
+        var v = (u[i * 4] | (u[i * 4 + 1] << 8) |
+                 (u[i * 4 + 2] << 16) | (u[i * 4 + 3] << 24)) >>> 0;
+        vals.push(v);
+        if (v !== 0) any = true;
+      }
+      if (!any) return;
+      var slots = [], tgt = 0;
+      for (var i = 0; i < vals.length; i++) {
+        if (vals[i]) {
+          slots.push('0x' + (0x140bf0 + i * 4).toString(16) +
+                     '=0x' + vals[i].toString(16));
+          if (!tgt) tgt = vals[i];
+        }
+      }
+      send({ ev: 'pty', msg: 'slots filled', slots: slots });
+      var rss = Process.enumerateRanges('---');
+      var hits = [];
+      for (var i = 0; i < rss.length; i++) {
+        var r = rss[i], rb = r.base.toUInt32();
+        for (var j = 0; j < vals.length; j++) {
+          if (vals[j] && vals[j] >= rb && vals[j] < rb + r.size) {
+            hits.push({ base: rb, size: r.size, prot: r.protection,
+                        file: r.file ? String(r.file.path) : null });
+            break;
+          }
+        }
+      }
+      send({ ev: 'pty', msg: 'regions', hits: hits });
+      hits.forEach(function (h) {
+        if (h.file && /metasec|npth|lib\/arm/.test(h.file)) return;
+        var cap = Math.min(h.size, 0x300000);
+        for (var c = 0; c < cap; c += 0x8000) {
+          var n = Math.min(0x8000, cap - c);
+          var aa = '0x' + (h.base + c).toString(16);
+          try {
+            send({ ev: 'npkg', base: aa,
+                   data: __h6(ptr(aa).readByteArray(n)) });
+          } catch (e) {
+            send({ ev: 'npkg', base: aa, data: '' });
+          }
+        }
+      });
+    } catch (e) {}
+  }, 1500);
+}
+function __findLibRange(sub) {
+  // Module.findBaseAddress can't see guest-ARM libs under libndk
+  // translation — scan mapped ranges for the file-backed base instead.
+  try {
+    var rs = Process.enumerateRanges('r--');
+    for (var i = 0; i < rs.length; i++) {
+      var r = rs[i];
+      if (r.file && r.file.path && r.file.path.indexOf(sub) >= 0 &&
+          r.base.and(0xfff).isNull())
+        return r.base;
+    }
+  } catch (e) {}
+  return null;
+}
+var __npthPoll = setInterval(function () {
+  try {
+    if (!__npthArmed) {
+      var nb = __findLibRange('libnpth_dl.so');
+      if (nb !== null) __npthInstall(nb);
+    }
+    if (!__ptyArmed) {
+      var mb = __findLibRange('libmetasec_ov.so');
+      if (mb !== null) __ptyInstall(mb);
+    }
+    if (!__xxteaArmed) {
+      var xb = __findLibRange('libmetasec_ov.so');
+      if (xb !== null) __xxteaInstall(xb);
+    }
+    if (__npthArmed && __ptyArmed && __xxteaArmed) clearInterval(__npthPoll);
+  } catch (e) {}
+}, 400);
+
+// eager xxtea taps: xxen@0xddfb8 / xxdc@0xde104 — key ptr r2 (16B),
+// buf r0, flag r1. Arms at module-map, no ctx handle needed.
+var __xxteaArmed = false;
+function __xxteaInstall(mb) {
+  if (__xxteaArmed) return;
+  __xxteaArmed = true;
+  [0xddfb8, 0xde104].forEach(function (va) {
+    try {
+      Interceptor.attach(mb.add(va), {
+        onEnter: function (x) {
+          var key = null, inp = null, outp = null;
+          try { key = hex(ptr(x[2].toString()).readByteArray(16)); } catch (e) {}
+          try { inp = hex(ptr(x[0].toString()).readByteArray(48)); } catch (e) {}
+          this.xo = x[3];
+          send({ ev: 'cryptap', va: va, kind: 'xxtea',
+                 r: [x[0].toString(), x[1].toString(), x[2].toString(),
+                     x[3].toString()],
+                 key: key, inp: inp });
+        },
+        onLeave: function (rv) {
+          var out = null;
+          try { out = hex(ptr(this.xo.toString()).readByteArray(48)); } catch (e) {}
+          send({ ev: 'cryptap', va: va, kind: 'xxtea', out: out,
+                 rv: rv.toString() });
+        }
+      });
+    } catch (e) { send({ ev: 'cryptap', msg: 'xxtea tap fail ' + va + ' ' + e }); }
+  });
+  send({ ev: 'cryptap', msg: 'xxtea taps armed eagerly' });
+}
+
+// ---- RegisterNatives tap + runtime-class enumerator ----------------------
+// MS.b is not in any on-disk dex and was never seen in a k.a dispatch —
+// it is injected at runtime. JNIEnv->RegisterNatives captures whatever
+// registers it; the loader enum finds which ClassLoader holds the real MS.
+whenJava(function () {
+  try {
+    var envp = Java.vm.getEnv().handle;
+    var slot = envp.readPointer().add(215 * Process.pointerSize);
+    var rn = slot.readPointer();
+    Interceptor.attach(rn, {
+      onEnter: function (a) {
+        try {
+          var clsName = '?';
+          try {
+            clsName = Java.cast(a[1],
+              Java.use('java.lang.Class')).getName();
+          } catch (e0) {}
+          var methods = a[2], n = a[3].toInt32();
+          for (var i = 0; i < n; i++) {
+            var rec = methods.add(i * 12);
+            var nm = rec.readPointer().readCString();
+            var sig = rec.add(4).readPointer().readCString();
+            var fn = rec.add(8).readPointer();
+            var mod = String(fn);
+            try {
+              var mm = Process.findModuleByAddress(fn);
+              if (mm) mod = mm.name + '+' + fn.sub(mm.base);
+            } catch (e2) {}
+            send({ ev: 'regnat', cls: clsName, name: nm,
+                   sig: sig, fn: fn.toString(), mod: mod });
+          }
+        } catch (e) {}
+      }
+    });
+    send({ ev: 'regnat', msg: 'tap on ' + rn });
+  } catch (e) {
+    send({ ev: 'regnat', msg: 'tap failed ' + e });
+  }
+  // enumerate classloaders for the real ov.MS (methods > 0 = generated)
+  var tries = 0;
+  var iv = setInterval(function () {
+    tries++;
+    try {
+      var loaders = Java.enumerateClassLoadersSync();
+      var done = false;
+      for (var j = 0; j < loaders.length; j++) {
+        try {
+          var cls = loaders[j].loadClass(
+            'com.bytedance.mobsec.metasec.ov.MS');
+          var ms = cls.getDeclaredMethods();
+          if (ms.length === 0) continue;
+          var out = { ev: 'clsenum',
+                      loader: loaders[j].getClass().getName(),
+                      methods: [] };
+          for (var i = 0; i < ms.length; i++)
+            out.methods.push(String(ms[i]));
+          try {
+            var f = loaders[j].getClass().getSuperclass()
+                    .getDeclaredField('pathList');
+            f.setAccessible(true);
+            var plist = f.get(loaders[j]);
+            var ef = plist.getClass().getDeclaredField('dexElements');
+            ef.setAccessible(true);
+            var elems = ef.get(plist);
+            out.dexes = [];
+            for (var i = 0; i < elems.length; i++) {
+              var df = elems[i].getClass().getDeclaredField('dexFile');
+              df.setAccessible(true);
+              var dex = df.get(elems[i]);
+              if (dex) out.dexes.push(String(dex));
+            }
+          } catch (e3) { out.dexerr = String(e3); }
+          send(out);
+          done = true;
+        } catch (e4) {}
+      }
+      if (done || tries > 40) clearInterval(iv);
+    } catch (e) {}
+  }, 2000);
+});
+
 whenJava(function () {
   // crash-vector suppression: every app .so except libmetasec_ov.so is
   // zoin-delivered; until the download lands, lynx/krypton service threads
@@ -391,8 +637,65 @@ whenJava(function () {
         return false;
       });
       send({ ev: 'hook', msg: 'lynxtail handler installed @' + tail });
+      // proactive interpose: npth's own SEGV handler can win the race over
+      // the exception handler, so sanitize the bad src at call time instead.
+      try {
+        var mv = lc.add(0x56a90); // memmove_generic entry-ish; verify below
+        var mm = Module.findExportByName('libc.so', 'memmove') ||
+                 Module.findExportByName('libc.so', '__memmove_chk') || mv;
+        Interceptor.attach(mm, {
+          onEnter: function (a) {
+            try {
+              var s = a[1].toUInt32();
+              if (s < 0x10000) {
+                this.fixed = true;
+                a[1] = a[0];
+                send({ ev: 'hook', msg: 'memmove sanitize src=' + s });
+              }
+            } catch (e) {}
+          }
+        });
+        send({ ev: 'hook', msg: 'memmove sanitize on @' + mm });
+      } catch (e) {
+        send({ ev: 'hook', msg: 'memmove sanitize fail ' + e });
+      }
     } catch (e) {
       send({ ev: 'hook', msg: 'lynxtail fail ' + e });
+    }
+    // exec-fault rescue: guest ARM code jumps into heap/anon pages that
+    // lack +x under ndk translation (SEGV_ACCERR on tp-io-* threads).
+    // Flip the faulting page to rwx and continue — the engine legitimately
+    // materializes code in heap (blx trampolines).
+    try {
+      var prevH = Process.setExceptionHandler(function (d) {
+        try {
+          var fa = d.address || (d.memory ? d.memory.address : null);
+          var pc = d.context.pc || d.context.eip;
+          // SEGV_ACCERR on fetch: pc itself is the faulting addr on x86
+          var tgt = fa || pc;
+          if (!tgt) return false;
+          var page = tgt.and(0xfffff000);
+          var inRange = false;
+          try { inRange = !!Process.findRangeByAddress(tgt); } catch (e0) {}
+          if (!inRange) {
+            if (!window.__xfN) window.__xfN = 0;
+            if (++window.__xfN < 20) {
+              send({ ev: 'hook', msg: 'xfault unmapped pc=' + pc + ' fa=' + fa +
+                    ' type=' + d.type + ' op=' + (d.memory ? d.memory.operation : '?') });
+            }
+            return false;
+          }
+          Memory.protect(page, 0x1000, 'rwx');
+          send({ ev: 'hook', msg: 'execflip rescued pc=' + pc +
+                ' fa=' + fa + ' page=' + page });
+          return true;
+        } catch (e) {}
+        try { if (typeof prevH === 'function') return prevH(d); } catch (e2) {}
+        return false;
+      });
+      send({ ev: 'hook', msg: 'execflip handler installed' });
+    } catch (e) {
+      send({ ev: 'hook', msg: 'execflip fail ' + e });
     }
   } catch (e) {
     send({ ev: 'hook', msg: 'fio tap failed: ' + e });
@@ -480,6 +783,16 @@ function doHook() {
           }
         }
         if (arguments[0] === 0x10003 || arguments[0] === 65539) {
+          try {
+            ev.bt = Thread.backtrace(this.context, Backtracer.FUZZY)
+              .map(function (a) { return frameOf(a); }).slice(0, 12);
+          } catch (e) {}
+        }
+        if (arguments[0] === 196609) {
+          try {
+            ev.jbt = Java.use('java.lang.Throwable').$new()
+              .getStackTrace().toString().slice(0, 1200);
+          } catch (e) { ev.jbt = 'err ' + e; }
           try {
             ev.bt = Thread.backtrace(this.context, Backtracer.FUZZY)
               .map(function (a) { return frameOf(a); }).slice(0, 12);
@@ -966,7 +1279,7 @@ function doHook() {
       // (key, input, mode, rounds) live.
       function hdr(p) { try { return hex(p.readByteArray(16)); } catch (e) { return null; } }
       var CT_VA = [0xd6a9d, 0xd6ba9, 0xd69b1, 0xdcbe7, 0x46939, 0x468b9,
-                   0x5dd01, 0xc49e9, 0xdcdfb, 0xdcbdb];
+                   0x5dd01, 0xc49e9, 0xdcdfb, 0xdcbdb, 0xddfb8, 0xde104];
       CT_VA.forEach(function (va) {
         try {
           Interceptor.attach(base.add(va), {
@@ -979,10 +1292,17 @@ function doHook() {
                 var sp = this.context.sp;
                 for (var i = 0; i < 4; i++) st.push(r32(sp.add(4 * i)));
               } catch (e) {}
+              this.outp = x[3];
               send({ ev: 'cryptap', va: va,
                      r: [x[0].toString(), x[1].toString(), x[2].toString(),
                          x[3].toString()],
                      key: k, inp: inp, st: st.map(String) });
+            },
+            onLeave: function (r) {
+              var out = null;
+              try { out = hex(ptr(this.outp.toString()).readByteArray(16)); }
+              catch (e) {}
+              send({ ev: 'cryptap', va: va, out: out, rv: r.toString() });
             }
           });
         } catch (e) {}
@@ -1185,6 +1505,117 @@ function doHook() {
         });
         send({ ev: 'svctap', msg: 'installed' });
       } catch (e) { send({ ev: 'svctap', msg: 'failed: ' + e }); }
+      // npth taps: the hidden-package in-memory linker. npth_dlopen is
+      // invoked via the rebind table (wasm import #0x137) when the
+      // embedded package module loads — log args, resolved handles, and
+      // every dlsym name so the hidden module's surface is enumerated.
+      try {
+        var npthBase = Module.findBaseAddress('libnpth_dl.so');
+        if (npthBase === null) {
+          var rs0 = Process.enumerateRanges('r-x');
+          for (var ri = 0; ri < rs0.length; ri++) {
+            try {
+              var hh = new Uint8Array(rs0[ri].base.readByteArray(0x20));
+              if (hh[0] === 0x7f && hh[1] === 0x45 && hh[2] === 0x4c &&
+                  hh[3] === 0x46) {
+                var tag = ptr(rs0[ri].base.toString())
+                    .readByteArray(0x40000);
+                var tu = new Uint8Array(tag), hit = false;
+                for (var tj = 0; tj + 9 < tu.length; tj++) {
+                  if (tu[tj] === 0x6e && tu[tj+1] === 0x70 &&
+                      tu[tj+2] === 0x74 && tu[tj+3] === 0x68 &&
+                      tu[tj+4] === 0x5f && tu[tj+5] === 0x64 &&
+                      tu[tj+6] === 0x6c) { hit = true; break; }
+                }
+                if (hit) { npthBase = rs0[ri].base; break; }
+              }
+            } catch (e) {}
+          }
+        }
+        send({ ev: 'npth', msg: 'libnpth_dl base=' + npthBase });
+        if (npthBase !== null) {
+          ['npth_dlopen', 'npth_dlopen_force', 'npth_dlsym',
+           'npth_dllzma_decompress', 'npth_dlrel_plt_got',
+           'npth_dlclose'].forEach(function (nm) {
+            var ea = null;
+            try { ea = Module.findExportByName('libnpth_dl.so', nm); } catch (e) {}
+            if (ea === null) return;
+            try {
+              Interceptor.attach(ea, {
+                onEnter: function (x) {
+                  var ev = { ev: 'npth', fn: nm,
+                             a: [x[0].toString(), x[1].toString(),
+                                 x[2].toString(), x[3].toString()] };
+                  try { ev.str = x[0].readCString(); } catch (e) {}
+                  try { ev.head = hex(x[0].readByteArray(32)); } catch (e) {}
+                  send(ev);
+                },
+                onLeave: function (r) {
+                  send({ ev: 'npth', fn: nm + '-ret', ret: r.toString() });
+                }
+              });
+            } catch (e) { send({ ev: 'npth', msg: nm + ' hook: ' + e }); }
+          });
+          send({ ev: 'npth', msg: 'taps installed' });
+        }
+      } catch (e) { send({ ev: 'npth', msg: 'failed: ' + e }); }
+      // pty watcher: BSS export slots at base+0x140bf0..0x140c84 are
+      // function pointers into the hidden package module — when filled,
+      // report each slot and dump the r-x region they point into.
+      var ptyDone = false;
+      setInterval(function () {
+        if (ptyDone || base === null) return;
+        try {
+          var u = new Uint8Array(base.add(0x140bf0).readByteArray(0x98));
+          var vals = [], any = false;
+          for (var i = 0; i < 38; i++) {
+            var v = (u[i * 4] | (u[i * 4 + 1] << 8) |
+                     (u[i * 4 + 2] << 16) | (u[i * 4 + 3] << 24)) >>> 0;
+            vals.push(v);
+            if (v !== 0) any = true;
+          }
+          if (!any) return;
+          ptyDone = true;
+          var slots = [];
+          var tgt = 0;
+          for (var i = 0; i < vals.length; i++) {
+            if (vals[i]) {
+              slots.push('0x' + (0x140bf0 + i * 4).toString(16) +
+                         '=0x' + vals[i].toString(16));
+              if (!tgt) tgt = vals[i];
+            }
+          }
+          send({ ev: 'pty', msg: 'slots filled', slots: slots });
+          if (tgt) {
+            var rss = Process.enumerateRanges('---');
+            var hits = [];
+            for (var i = 0; i < rss.length; i++) {
+              var r = rss[i], rb = r.base.toUInt32();
+              for (var j = 0; j < vals.length; j++) {
+                if (vals[j] && vals[j] >= rb && vals[j] < rb + r.size) {
+                  hits.push({ base: rb, size: r.size, prot: r.protection,
+                              file: r.file ? String(r.file.path) : null });
+                  break;
+                }
+              }
+            }
+            send({ ev: 'pty', msg: 'regions', hits: hits });
+            hits.forEach(function (h) {
+              var cap = Math.min(h.size, 0x300000);
+              for (var c = 0; c < cap; c += 0x8000) {
+                var n = Math.min(0x8000, cap - c);
+                var aa = '0x' + (h.base + c).toString(16);
+                try {
+                  send({ ev: 'npkg', base: aa,
+                         data: hex(ptr(aa).readByteArray(n)) });
+                } catch (e) {
+                  send({ ev: 'npkg', base: aa, data: '' });
+                }
+              }
+            });
+          }
+        } catch (e) {}
+      }, 2000);
       // registry: std::__tree head at bias+0x13f42c. Layout differs per
       // libc++ — dump raw bytes of the head and every reachable node so
       // the layout can be decoded offline instead of assumed here.
@@ -1372,6 +1803,48 @@ function doHook() {
       } catch (e) { /* keep polling */ }
     });
   }, 250);
+  // decisive MS.b probe: inspect the Class object frida itself resolved —
+  // getDeclaredMethods on THIS object settles whether b is declared.
+  try {
+    var MS = useAny('com.bytedance.mobsec.metasec.ov.MS');
+    var c = MS.class;
+    var rep = { ev: 'msprobe',
+                cls: String(c),
+                loader: String(c.getClassLoader()),
+                dm: c.getDeclaredMethods().length,
+                dm_pub: c.getMethods().length,
+                df: c.getDeclaredFields().length,
+                has_b: !!MS.b,
+                b_ovl: MS.b ? MS.b.overloads.length : -1 };
+    try { rep.prot = c.getProtectionDomain().toString(); } catch (e) {}
+    try {
+      var dl = c.getClassLoader();
+      if (dl) {
+        var dcs = Java.use('java.lang.Class').getMethods();
+      }
+    } catch (e) {}
+    send(rep);
+    for (var i = 0; i < rep.dm; i++)
+      send({ ev: 'msprobe', m: String(c.getDeclaredMethods()[i]) });
+  } catch (e) {
+    send({ ev: 'msprobe', err: String(e) });
+  }
+  // X.08gc existence check — n forwards named entries here; if it resolves
+  // with LJIIIZV, the class is generated at runtime.
+  ['X.08gc', 'ms.bd.o.n', 'ms.bd.o.b'].forEach(function (cn) {
+    try {
+      var k = useAny(cn);
+      var dm = k.class.getDeclaredMethods().length;
+      var out = { ev: 'gcprobe', cls: cn, dm: dm,
+                  loader: String(k.class.getClassLoader()) };
+      send(out);
+      for (var i = 0; i < dm; i++)
+        send({ ev: 'gcprobe', cls: cn,
+               m: String(k.class.getDeclaredMethods()[i]) });
+    } catch (e) {
+      send({ ev: 'gcprobe', cls: cn, err: String(e) });
+    }
+  });
   send({ ev: 'hook', msg: 'oracle ready' });
   });
 }
